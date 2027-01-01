@@ -1,0 +1,145 @@
+namespace motor
+
+priv fn indice_fila(arquivo:str)->bool {
+ let partes = arquivo.replace("\\","/").split("/")
+ !partes.is_empty() && std.text.ascii_lower_str(partes[partes.len()-1]) == "indice.json"
+}
+
+priv fn fila_eventos(f:FilaQC)->u64 {
+ if f.selecionado >= f.shots.len() || !f.shots[f.selecionado].erro.is_empty() {return 0}
+ std.num.max(1,f.shots[f.selecionado].alertas.len())
+}
+
+priv fn fila_ordinal(f:FilaQC)->Option<u64> {
+ if f.evento >= fila_eventos(f) {return .None}
+ let alertas = f.shots[f.selecionado].alertas
+ .Some(if alertas.is_empty() {1} else {alertas[f.evento]})
+}
+
+priv fn inicio_visivel(inicio:u64,selecionado:u64,vagas:u64)->u64 {
+ if selecionado < inicio {return selecionado}
+ if selecionado-inicio >= vagas {return selecionado-vagas+1}
+ inicio
+}
+
+priv fn fila_visibilidade(mut f:FilaQC,linhas:u64,vagas:u64) {
+ f.inicio = inicio_visivel(f.inicio,f.selecionado,linhas)
+ f.primeiro = inicio_visivel(f.primeiro,f.evento,vagas)
+}
+
+priv fn fila_selecionar(mut f:FilaQC,shot:u64)->bool needs { VideoWin } {
+ if shot >= f.shots.len() {return false}
+ f.selecionado = shot
+ f.evento = 0
+ f.primeiro = 0
+ f.miniaturas.clear()
+ f.nova = ""
+ f.aprovada = ""
+ f.aviso = ""
+ fila_mini(mut f)
+}
+
+priv fn fila_abrir(mut f:FilaQC)->Option<u64> needs { VideoWin } {
+ let .Some(ordinal) = fila_ordinal(f) else {return .None}
+ if !fila_validar(mut f) {return .None}
+ if f.nova.is_empty() || f.aprovada.is_empty() {
+    f.aviso = "O par A/B deste shot está indisponível."
+    return .None
+ }
+ .Some(ordinal)
+}
+
+priv fn fila_escolher_evento(mut f:FilaQC,evento:u64)->bool {
+ if evento >= fila_eventos(f) {return false}
+ f.evento = evento
+ true
+}
+
+priv fn fila_voltar(da_fila:bool,tecla:u64)->bool {
+ da_fila && tecla == 27
+}
+
+priv fn fila_entrada_anterior(corte:u64,mensagem:u64)->bool {
+ // MSG.time and GetTickCount share the low 32 bits, including rollover.
+ (4294967296 + corte - (mensagem & 4294967295)) % 4294967296 < 2147483648
+}
+
+priv fn fila_passo(atual:u64,total:u64,passo:u64,adiante:bool)->u64 {
+ if total == 0 {return 0}
+ if adiante {return atual + std.num.min(passo,total-1-atual)}
+ atual - std.num.min(passo,atual)
+}
+
+priv fn fila_pagina(mut f:FilaQC,shots:bool,adiante:bool,w:i32,h:i32)->u64 {
+ let atual = if shots {f.inicio} else {f.primeiro}
+ let total = if shots {f.shots.len()} else {fila_eventos(f)}
+ let passo = if shots {painel_linhas(w,h)} else {painel_vagas(w,h)}
+ if total == 0 || (adiante && total-atual <= passo) {
+    return if shots {f.selecionado} else {f.evento}
+ }
+ let alvo = fila_passo(atual,total,passo,adiante)
+ if shots {f.inicio = alvo} else {f.primeiro = alvo}
+ alvo
+}
+
+test "fila converte miniaturas em ordinais e reserva Q1 sem alertas" {
+ let f = fila_nova()
+ assert fila_ordinal(f) is .None
+ f.shots.push(ShotQC {nome:"A",erro:"",total:10,alertas:[2,6,9]})
+ f.shots.push(ShotQC {nome:"B",erro:"",total:10,alertas:[]})
+ f.shots.push(ShotQC {nome:"C",erro:"falha",total:10,alertas:[]})
+ assert fila_ordinal(f) is .Some(2)
+ assert fila_escolher_evento(mut f,2)
+ assert fila_ordinal(f) is .Some(9)
+ f.selecionado = 1
+ assert fila_ordinal(f) is .None
+ f.evento = 0
+ assert fila_ordinal(f) is .Some(1)
+ f.selecionado = 2
+ assert fila_ordinal(f) is .None
+}
+
+test "Esc volta da comparação mantendo shot e miniatura" {
+ let f = fila_nova()
+ f.shots.push(ShotQC {nome:"A",erro:"",total:10,alertas:[]})
+ f.shots.push(ShotQC {nome:"B",erro:"",total:10,alertas:[2,7]})
+ f.selecionado = 1
+ assert fila_escolher_evento(mut f,1)
+ assert !fila_escolher_evento(mut f,2)
+ assert fila_ordinal(f) is .Some(7)
+ assert !fila_voltar(false,27) && !fila_voltar(true,13)
+ assert fila_voltar(true,27)
+ assert f.selecionado == 1 && f.evento == 1
+ assert fila_ordinal(f) is .Some(7)
+}
+
+test "fila mantém seleção visível e limita deslocamentos" {
+ let f = fila_nova()
+ f.selecionado = 8
+ f.evento = 24
+ fila_visibilidade(mut f,5,12)
+ assert f.inicio == 4 && f.primeiro == 13
+ f.selecionado = 2
+ f.evento = 4
+ fila_visibilidade(mut f,5,12)
+ assert f.inicio == 2 && f.primeiro == 4
+ assert fila_passo(0,0,5,true) == 0
+ assert fila_passo(1,5,9,true) == 4
+ assert fila_passo(1,5,9,false) == 0
+}
+
+test "somente indice.json posicional é reconhecido como fila" {
+ assert indice_fila("G:/Fila/Índice/INDICE.JSON")
+ assert indice_fila("C:\\Fila\\indice.json")
+ assert indice_fila("indice.json")
+ assert !indice_fila("shot.json")
+ assert !indice_fila("indice.json.mp4")
+}
+
+test "fila ignora abertura enfileirada antes da nova página" {
+ assert fila_entrada_anterior(50,49)
+ assert fila_entrada_anterior(50,50)
+ assert !fila_entrada_anterior(50,51)
+ assert fila_entrada_anterior(0,4294967295)
+ assert !fila_entrada_anterior(4294967295,0)
+}

@@ -1,0 +1,189 @@
+namespace motor
+
+priv struct AnaliseExrFonte {arquivo:str="", camada:str="", mix:str=""}
+
+priv fn analise_exr_fonte(arquivo:str,seq:Vec<str>,q:u64,camada:str,mix:str)->AnaliseExrFonte {
+    if !video_is_exr(arquivo) {return AnaliseExrFonte {}}
+    let path=if seq.is_empty() {arquivo.clone()} else {seq[q].clone()}
+    AnaliseExrFonte {arquivo:move path,camada:camada.clone(),mix:mix.clone()}
+}
+
+priv fn analise_exr_comando(modo:str)->Vec<str> needs {VideoWin} {
+    let ponte=fila_ponte_path()
+    if ponte.is_empty() {return []}
+    ["-B","-X","utf8","${ponte[0..ponte.len()-8]}exr_analise.py",
+     modo.clone()]
+}
+
+priv fn analise_exr_args(modo:str,f:AnaliseExrFonte)->Vec<str> needs {VideoWin} {
+    let args=analise_exr_comando(modo)
+    if args.is_empty() {return move args}
+    args.push(f.camada.clone())
+    args.push(f.mix.clone())
+    args.push(f.arquivo.clone())
+    move args
+}
+
+priv fn analise_exr_u32(p:[u8],i:u64)->u32 {
+    p[i].to_u32() | (p[i+1].to_u32()<<8) | (p[i+2].to_u32()<<16) | (p[i+3].to_u32()<<24)
+}
+
+priv fn analise_exr_decodificar(bytes:[u8],h:u64)->AnaliseGrade {
+    let n=h*256
+    let luma:Vec<u16>=Vec.with_capacity(n)
+    let alfa:Vec<u16>=Vec.with_capacity(n)
+    let opaco=true
+    for i in 0..n {
+        luma.push(bytes[i*2].to_u16() | (bytes[i*2+1].to_u16()<<8))
+        let j=(n+i)*2
+        let v=bytes[j].to_u16() | (bytes[j+1].to_u16()<<8)
+        opaco=opaco && v==65535
+        alfa.push(v)
+    }
+    if opaco {alfa.clear()}
+    AnaliseGrade {w:256,h:h,luma:move luma,alfa:move alfa}
+}
+
+priv fn analise_exr_grade(f:AnaliseExrFonte)->AnaliseGrade needs {VideoWin} {
+    let args=analise_exr_args("grade",f)
+    if args.is_empty() {return AnaliseGrade {}}
+    let h=video_spawn("python.exe",args)
+    defer fechar_video(h)
+    let cab:Vec<u8>=Vec.filled(4,0)
+    if !ler_video(h,mut cab) {return AnaliseGrade {}}
+    let altura=analise_exr_u32(cab,0).to_u64()
+    if altura==0 || altura>4096 {return AnaliseGrade {}}
+    let bytes:Vec<u8>=Vec.filled(altura*1024,0)
+    if !ler_video(h,mut bytes) {return AnaliseGrade {}}
+    analise_exr_decodificar(bytes,altura)
+}
+
+priv struct AnaliseExrFila {
+    handle:u64=0, atual:u64=0, fim:u64=0, inicio:u64=0,
+    altura:u64=0, lidos:u64=0, bytes:Vec<u8>=[],
+}
+
+priv fn analise_exr_fechar(mut fila:AnaliseExrFila) needs {VideoWin} {
+    fechar_video(fila.handle)
+    fila=AnaliseExrFila {}
+}
+
+priv fn analise_exr_iniciar(mut fila:AnaliseExrFila,f:AnaliseExrFonte,seq:Vec<str>,q:u64) needs {VideoWin} {
+    // Never discard the tail of a batch when playback outruns analysis.
+    if fila.handle!=0 {return}
+    let args=analise_exr_args("grade",f)
+    if args.is_empty() {return}
+    let fim=q+1
+    let usados=f.arquivo.len()*2+f.mix.len()*2
+    while fim<seq.len() && fim-q<48 && usados+seq[fim].len()*2+2<16000 {
+        usados+=seq[fim].len()*2+2
+        args.push(seq[fim].clone())
+        fim+=1
+    }
+    let handle=video_spawn_pipe("python.exe",args,0,1048576)
+    if handle==0 {return}
+    fila=AnaliseExrFila {handle:handle,atual:q,fim:fim,inicio:VideoWin.relogio(),bytes:Vec.filled(4,0)}
+}
+
+priv fn analise_exr_atualizar(mut fila:AnaliseExrFila,mut c:Curvas,q:u64)->bool needs {VideoWin} {
+    // The writer blocks on its own pipe once the lookahead reaches the playhead.
+    if fila.handle==0 || fila.atual>q {return false}
+    for _ in 0..8 {
+        let n=video_pipe_disponivel(fila.handle,mut fila.bytes.items.slice_mut(fila.lidos,fila.bytes.len()))
+        if n==0 {break}
+        fila.lidos+=n
+        fila.inicio=VideoWin.relogio()
+        if fila.lidos!=fila.bytes.len() {continue}
+        if fila.altura==0 {
+            let h=analise_exr_u32(fila.bytes,0).to_u64()
+            if h>4096 {analise_exr_fechar(mut fila);return false}
+            if h>0 {
+                fila.altura=h
+                fila.lidos=0
+                fila.bytes=Vec.filled(h*1024,0)
+                continue
+            }
+        } else {
+            let g=analise_exr_decodificar(fila.bytes,fila.altura)
+            curvas_grade(mut c,move g,fila.atual)
+        }
+        fila.atual+=1
+        if fila.atual==fila.fim {analise_exr_fechar(mut fila)}
+        else {fila.altura=0;fila.lidos=0;fila.bytes=Vec.filled(4,0)}
+        return true
+    }
+    if (fila.lidos==0 && video_saida(fila.handle) is .Some(_)) || std.u64.saturating_sub(VideoWin.relogio(),fila.inicio)>10000 {
+        analise_exr_fechar(mut fila)
+    }
+    false
+}
+
+priv fn analise_exr_grao(f:AnaliseExrFonte,v:Vec<f32>)->Option<AnaliseGrao> needs {VideoWin} {
+    let args=analise_exr_args("grao",f)
+    if v.len()!=4 || args.is_empty() {return .None}
+    for t in v {args.push("$t")}
+    let h=video_spawn("python.exe",args)
+    defer fechar_video(h)
+    let bytes:Vec<u8>=Vec.filled(8,0)
+    if !ler_video(h,mut bytes) {return .None}
+    .Some(AnaliseGrao {luma:std.f32.from_bits(analise_exr_u32(bytes,0)),
+                      croma:std.f32.from_bits(analise_exr_u32(bytes,4))})
+}
+
+priv fn analise_exr_pedido(a:AnaliseExrFonte,b:AnaliseExrFonte,pa:[u8],aw:i32,ah:i32,pb:[u8],bw:i32,bh:i32,
+    caixa:Option<AnaliseCaixa>)->Option<f32> needs {VideoWin} {
+    let exr_a=!a.arquivo.is_empty()
+    let exr_b=!b.arquivo.is_empty()
+    if !exr_a && !exr_b {return analise_pedido(pa,aw,ah,pb,bw,bh,caixa)}
+    if (!exr_a && !analise_bgra(pa,aw,ah)) || (!exr_b && !analise_bgra(pb,bw,bh)) {return .None}
+    let fonte=if exr_a {a.clone()} else {AnaliseExrFonte {camada:b.camada.clone()}}
+    let args=analise_exr_args("pedido",fonte)
+    if args.is_empty() {return .None}
+    args.push(b.arquivo.clone())
+    args.push("$aw")
+    args.push("$ah")
+    args.push("$bw")
+    let h=video_spawn("python.exe",args)
+    defer fechar_video(h)
+    let cab:Vec<u8>=Vec.filled(8,0)
+    if !ler_video(h,mut cab) {return .None}
+    let gw=analise_exr_u32(cab,0).to_u64()
+    let gh=analise_exr_u32(cab,4).to_u64()
+    if gw==0 || gw>960 || gh==0 || gw*gh>32000000 {return .None}
+    let na=if exr_a {gw*gh} else {0}
+    let nb=if exr_b {gw*gh} else {0}
+    let la:Vec<u8>=Vec.filled(na,0)
+    let lb:Vec<u8>=Vec.filled(nb,0)
+    if exr_a && !ler_video(h,mut la) {return .None}
+    if exr_b && !ler_video(h,mut lb) {return .None}
+    let limites:Vec<u64>=[0,0,0,0]
+    if caixa is .Some(c) {qc_caixa(c.x,c.y,c.w,c.h,gw,gh,mut limites)}
+    let mudou:u64=0
+    for y in 0..gh {
+        for x in 0..gw {
+            if y>=limites[2] && y<limites[3] && x>=limites[0] && x<limites[1] {continue}
+            let p=if exr_a {la[y*gw+x].to_i32()} else {analise_exr_video_luma(pa,aw,ah,x,y,gw,gh)}
+            let q=if exr_b {lb[y*gw+x].to_i32()} else {analise_exr_video_luma(pb,bw,bh,x,y,gw,gh)}
+            if std.i32.abs(p-q)>2 {mudou+=1}
+        }
+    }
+    .Some(mudou.to_f32()/(gw*gh).to_f32())
+}
+
+priv fn analise_exr_video_luma(p:[u8],w:i32,h:i32,x:u64,y:u64,gw:u64,gh:u64)->i32 {
+    let w64=w.to_u64()
+    analise_luma8(p,w64,(2*x+1)*w64/(2*gw),(2*y+1)*h.to_u64()/(2*gh))
+}
+
+// Continue from the last decoded grade even when playback has looped.
+// Seeking while paused still asks for the selected frame directly.
+priv fn analise_exr_proxima(ultima:u64,exibida:u64,ate:u64)->u64 {
+    if ultima<ate {ultima+1} else {exibida}
+}
+
+test "fila EXR continua após a fronteira do lote e a volta do visor" {
+    assert analise_exr_proxima(std.u64.MAX,0,0)==0
+    assert analise_exr_proxima(23,60,60)==24
+    assert analise_exr_proxima(46,5,192)==47
+    assert analise_exr_proxima(192,8,192)==8
+}

@@ -1,0 +1,294 @@
+namespace motor
+
+priv const PAINEL_FUNDO: u32 = 0x121212
+priv const PAINEL_DIVISA: u32 = 0x303030
+priv const PAINEL_FALHA: u32 = 0x9a9aef
+priv const PAINEL_PASSO_SHOT: i32 = 40
+priv const PAINEL_CONTEUDO_Y: i32 = 106
+priv const PAINEL_NAVEGACAO_H: i32 = 44
+priv const PAINEL_RODAPE_H: i32 = 34
+priv const PAINEL_RESPIRO: i32 = 12
+priv const PAINEL_LEGENDA_H: i32 = 28
+priv const PAINEL_PIXELS: u64 = 384 * 216 * 4
+
+@derive(Copy)
+priv struct PainelCaixa {
+    x:i32, y:i32, w:i32, h:i32,
+}
+
+@derive(Copy)
+priv struct PainelMedidas {
+    lateral:i32, grade_x:i32, grade_w:i32, nav_y:i32, pe_y:i32,
+    colunas:i32, linhas:i32, mini_w:i32, mini_h:i32,
+}
+
+priv fn painel_medidas(w:i32,h:i32)->PainelMedidas {
+    let lateral = std.num.min(304, std.num.max(176, w * 23 / 100))
+    let grade_x = lateral + if w >= 860 {20} else {12}
+    let grade_w = std.num.max(16, w - grade_x - (grade_x - lateral))
+    let nav_y = h - PAINEL_RODAPE_H - PAINEL_NAVEGACAO_H
+    let disponivel = std.num.max(30, nav_y - PAINEL_CONTEUDO_Y - 8)
+    let colunas = std.num.max(1, (grade_w + PAINEL_RESPIRO) / 266)
+    let pre_w = std.num.min(384, (grade_w - (colunas - 1) * PAINEL_RESPIRO) / colunas - 2)
+    let imagem_h = pre_w * 9 / 16
+    let margem_linha = PAINEL_LEGENDA_H + PAINEL_RESPIRO + 2
+    let base = std.num.max(1,(disponivel + PAINEL_RESPIRO)/(imagem_h + margem_linha))
+    // Prefere preencher a bancada quando a fileira extra ainda permite ler a imagem.
+    let h_extra = (disponivel + PAINEL_RESPIRO)/(base + 1) - margem_linha
+    let linhas = if h_extra >= imagem_h * 88 / 100 {base + 1} else {base}
+    let max_h = std.num.max(9,(disponivel + PAINEL_RESPIRO)/linhas - margem_linha)
+    let mini_w = std.num.min(pre_w, max_h * 16 / 9)
+    PainelMedidas {
+        lateral:lateral, grade_x:grade_x, grade_w:grade_w, nav_y:nav_y, pe_y:h - PAINEL_RODAPE_H,
+        colunas:colunas, linhas:linhas, mini_w:mini_w, mini_h:mini_w * 9 / 16,
+    }
+}
+
+priv fn painel_medidas_eventos(m:PainelMedidas,total:u64)->PainelMedidas {
+    if total == 0 || total > 2 || total > (m.colunas * m.linhas).to_u64() { return m }
+    let colunas = if total == 2 && m.colunas >= 2 {2} else {1}
+    let linhas = total.to_i32()/colunas
+    let disponivel = std.num.max(30,m.nav_y - PAINEL_CONTEUDO_Y - 8)
+    let max_h = std.num.max(9,(disponivel + PAINEL_RESPIRO)/linhas - PAINEL_RESPIRO - PAINEL_LEGENDA_H - 2)
+    let mini_w = std.num.min(480,std.num.min(max_h * 16 / 9,
+        (m.grade_w - (colunas - 1) * PAINEL_RESPIRO)/colunas - 2))
+    PainelMedidas {
+        lateral:m.lateral,grade_x:m.grade_x,grade_w:m.grade_w,nav_y:m.nav_y,pe_y:m.pe_y,
+        colunas:colunas,linhas:linhas,mini_w:mini_w,mini_h:mini_w * 9 / 16,
+    }
+}
+
+priv fn painel_linhas(w:i32,h:i32)->u64 {
+    let m = painel_medidas(w,h)
+    std.num.max(1, (m.nav_y - PAINEL_CONTEUDO_Y - 8) / PAINEL_PASSO_SHOT).to_u64()
+}
+
+priv fn painel_vagas(w:i32,h:i32)->u64 {
+    let m = painel_medidas(w,h)
+    (m.colunas * m.linhas).to_u64()
+}
+
+priv fn painel_eventos(shot:ShotQC)->u64 {
+    if !shot.erro.is_empty() { return 0 }
+    std.num.max(1, shot.alertas.len())
+}
+
+priv fn painel_fim(inicio:u64, total:u64, vagas:u64)->u64 {
+    std.num.min(inicio,total) + std.num.min(vagas, total - std.num.min(inicio,total))
+}
+
+priv fn painel_linha(m:PainelMedidas,i:u64)->PainelCaixa {
+    PainelCaixa {x:8,y:PAINEL_CONTEUDO_Y + i.to_i32() * PAINEL_PASSO_SHOT,w:m.lateral - 16,h:PAINEL_PASSO_SHOT}
+}
+
+priv fn painel_mini(m:PainelMedidas,i:u64)->PainelCaixa {
+    let passo_x = m.mini_w + 2 + PAINEL_RESPIRO
+    let passo_y = m.mini_h + PAINEL_LEGENDA_H + 2 + PAINEL_RESPIRO
+    PainelCaixa {
+        x:m.grade_x + (i % m.colunas.to_u64()).to_i32() * passo_x,
+        y:PAINEL_CONTEUDO_Y + (i / m.colunas.to_u64()).to_i32() * passo_y,
+        w:m.mini_w + 2,h:passo_y - PAINEL_RESPIRO,
+    }
+}
+
+priv fn painel_pagina(m:PainelMedidas,grade:bool,proxima:bool)->PainelCaixa {
+    let espaco = if grade {m.grade_w} else {m.lateral}
+    let largura = if espaco < 240 {36} else {86}
+    let esquerda = if grade {m.grade_x} else {12}
+    let direita = if grade {m.grade_x + m.grade_w} else {m.lateral - 12}
+    PainelCaixa {x:if proxima {direita-largura} else {esquerda},y:m.nav_y + 7,w:largura,h:29}
+}
+
+priv fn painel_dentro(r:PainelCaixa,x:i32,y:i32)->bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+priv fn painel_alvo(x:i32,y:i32,w:i32,h:i32,f:FilaQC)->i32 {
+    if x < 0 || y < 0 || x >= w || y >= h { return 0 }
+    if y < 34 {
+        if x >= w - 44 { return -7 }
+        if x >= w - 88 { return -6 }
+        if x >= w - 132 { return -5 }
+        return -8
+    }
+    if w < 360 || h < 260 { return 0 }
+    let m = painel_medidas(w,h)
+    let fim = painel_fim(f.inicio,f.shots.len(),painel_linhas(w,h))
+    if x < m.lateral {
+        if f.inicio > 0 && painel_dentro(painel_pagina(m,false,false),x,y) { return -1 }
+        if fim < f.shots.len() && painel_dentro(painel_pagina(m,false,true),x,y) { return -2 }
+        for i in f.inicio..fim {
+            if i < 99999 && painel_dentro(painel_linha(m,i - f.inicio),x,y) { return i.to_i32() + 1 }
+        }
+        return 0
+    }
+    if f.selecionado >= f.shots.len() { return 0 }
+    let total = painel_eventos(f.shots[f.selecionado])
+    if total == 0 { return 0 }
+    let fim_eventos = painel_fim(f.primeiro,total,painel_vagas(w,h))
+    if f.primeiro > 0 && painel_dentro(painel_pagina(m,true,false),x,y) { return -3 }
+    if fim_eventos < total && painel_dentro(painel_pagina(m,true,true),x,y) { return -4 }
+    let grade = painel_medidas_eventos(m,total)
+    for i in f.primeiro..fim_eventos {
+        if i < 2147383647 && painel_dentro(painel_mini(grade,i - f.primeiro),x,y) { return 100000 + i.to_i32() }
+    }
+    0
+}
+
+priv fn painel_fonte(altura:i32,peso:i32)->u64 needs { BarraWin } {
+    let face = barra_utf16("Segoe UI")
+    face.push(0)
+    BarraWin.fonte(-altura, 0, 0, 0, peso, 0, 0, 0, 1, 0, 0, 4, 0, face)
+}
+
+priv fn painel_recorte(dc:u64,t:str,cor:u32,x:i32,y:i32,w:i32,h:i32) needs { BarraWin } {
+    barra_texto(dc,t,cor,x,y,w,h,0x8000)
+}
+
+priv fn painel_contagem(n:u64,singular:str,plural:str)->str {
+    if n == 1 {"1 $singular"} else {"$n $plural"}
+}
+
+priv fn painel_status(s:ShotQC)->str {
+    if !s.erro.is_empty() { return "Erro de análise" }
+    if s.alertas.len() == 0 { return "Sem alertas" }
+    painel_contagem(s.alertas.len(),"alerta","alertas")
+}
+
+priv fn painel_botao(dc:u64,r:PainelCaixa,t:str,ativo:bool) needs { BarraWin } {
+    barra_ret(dc,if ativo {BARRA_ATIVO} else {BARRA_LINHA},r.x,r.y,r.w,r.h)
+    barra_texto(dc,t,if ativo {BARRA_FORTE} else {BARRA_FRACO},r.x,r.y,r.w,r.h,1)
+}
+
+priv fn painel_navegacao(dc:u64,m:PainelMedidas,grade:bool,inicio:u64,fim:u64,total:u64) needs { BarraWin } {
+    let anterior = painel_pagina(m,grade,false)
+    let proxima = painel_pagina(m,grade,true)
+    if !grade || inicio > 0 || fim < total {
+        let t = if fim > inicio {"${inicio + 1}–$fim / $total"} else {"0 / $total"}
+        let comp = anterior.w < 86
+        painel_botao(dc,anterior,if comp {"‹"} else {"‹  Anterior"},inicio > 0)
+        painel_botao(dc,proxima,if comp {"›"} else {"Próxima  ›"},fim < total)
+        let x = anterior.x + anterior.w + 4
+        barra_texto(dc,t,BARRA_TEXTO,x,anterior.y,proxima.x - x - 4,anterior.h,1)
+    }
+}
+
+priv fn painel_grade(dc:u64,m:PainelMedidas,f:FilaQC,s:ShotQC,vagas:u64) needs { Win, BarraWin } {
+    if !s.erro.is_empty() {
+        painel_recorte(dc,"Falha ao analisar o shot",PAINEL_FALHA,m.grade_x,PAINEL_CONTEUDO_Y,m.grade_w,28)
+        painel_recorte(dc,s.erro,BARRA_TEXTO,m.grade_x,PAINEL_CONTEUDO_Y + 29,m.grade_w,28)
+        return
+    }
+    let total = painel_eventos(s)
+    let fim = painel_fim(f.primeiro,total,vagas)
+    let grade = painel_medidas_eventos(m,total)
+    let info = cabecalho(384,216)
+    let _filtro = Win.filtro(dc,4)
+    for i in f.primeiro..fim {
+        let r = painel_mini(grade,i - f.primeiro)
+        let ativo = i == f.evento && s.alertas.len() > 0
+        barra_ret(dc,if ativo {BARRA_AMBAR} else {PAINEL_DIVISA},r.x,r.y,r.w,r.h)
+        barra_ret(dc,BARRA_MOLDURA,r.x + 1,r.y + 1,r.w - 2,r.h - 2)
+        let ok = false
+        if i < f.miniaturas.len() / PAINEL_PIXELS {
+            let p = i * PAINEL_PIXELS
+            let n = Win.esticar(dc,r.x + 1,r.y + 1,grade.mini_w,grade.mini_h,0,0,384,216,
+                f.miniaturas[p..p+PAINEL_PIXELS],info,0,0x00cc0020)
+            ok = n != 0 && n != -1
+        }
+        if !ok {
+            let legenda = if f.aviso.is_empty() {"Miniatura indisponível"} else {"Sem miniatura"}
+            barra_texto(dc,legenda,BARRA_TEXTO,r.x + 4,r.y + 1,r.w - 8,grade.mini_h,0x8001)
+        }
+        let ordinal = if s.alertas.len() > 0 {s.alertas[i]} else {1}
+        let y = r.y + 1 + grade.mini_h
+        painel_recorte(dc,"Quadro $ordinal",BARRA_FORTE,r.x + 9,y,r.w - 38,PAINEL_LEGENDA_H)
+        barra_texto(dc,"↗",if ativo {BARRA_AMBAR} else {BARRA_TEXTO},r.x + r.w - 24,y,18,PAINEL_LEGENDA_H,1)
+    }
+    painel_navegacao(dc,m,true,f.primeiro,fim,total)
+}
+
+priv fn painel_desenhar(dc:u64,w:i32,h:i32,f:FilaQC) needs { Win, BarraWin } {
+    if dc == 0 || w <= 0 || h < 34 { return }
+    let estado = BarraWin.salvar(dc)
+    if estado == 0 { return }
+    let _modo = BarraWin.fundo(dc,1)
+    let normal = barra_fonte("Segoe UI",13)
+    let titulo = painel_fonte(16,600)
+    let legenda = barra_fonte("Segoe UI",12)
+    if normal != 0 { let _ = BarraWin.selecionar(dc,normal) }
+
+    barra_ret(dc,PAINEL_FUNDO,0,0,w,h)
+    barra_ret(dc,BARRA_MOLDURA,0,0,w,34)
+    barra_ret(dc,PAINEL_DIVISA,0,33,w,1)
+    painel_recorte(dc,"Pulse   /   Relatório de QC",BARRA_FORTE,14,0,w - 150,33)
+    barra_janela(dc,w)
+    if w >= 360 && h >= 260 {
+        let m = painel_medidas(w,h)
+        barra_ret(dc,BARRA_MOLDURA,0,34,m.lateral,h - 34)
+        barra_ret(dc,PAINEL_DIVISA,m.lateral,34,1,m.pe_y - 34)
+        barra_ret(dc,BARRA_MOLDURA,0,m.pe_y,w,PAINEL_RODAPE_H)
+        barra_ret(dc,PAINEL_DIVISA,0,m.pe_y,w,1)
+
+        if titulo != 0 { let _ = BarraWin.selecionar(dc,titulo) }
+        barra_texto(dc,"Shots",BARRA_FORTE,16,49,m.lateral - 32,26,0)
+        let selecionado = f.selecionado < f.shots.len()
+        if selecionado {
+            let s = f.shots[f.selecionado]
+            painel_recorte(dc,barra_nome(dc,s.nome,m.grade_w),BARRA_FORTE,m.grade_x,49,m.grade_w,26)
+        } else {
+            painel_recorte(dc,"Nenhum shot no relatório",BARRA_FORTE,m.grade_x,49,m.grade_w,26)
+        }
+        if legenda != 0 { let _ = BarraWin.selecionar(dc,legenda) }
+        let contagem = painel_contagem(f.shots.len(),"shot","shots")
+        let alertados:u64 = 0
+        for s in f.shots {
+            if s.erro.is_empty() && s.alertas.len() > 0 { alertados = alertados + 1 }
+        }
+        painel_recorte(dc,"$contagem   /   $alertados com alerta",BARRA_TEXTO,16,77,m.lateral - 32,18)
+        let fim = painel_fim(f.inicio,f.shots.len(),painel_linhas(w,h))
+        for i in f.inicio..fim {
+            let r = painel_linha(m,i - f.inicio)
+            let s = f.shots[i]
+            if i == f.selecionado {
+                barra_ret(dc,BARRA_TRILHO,r.x,r.y,r.w,r.h - 1)
+                barra_ret(dc,BARRA_AMBAR,r.x,r.y,2,r.h - 1)
+            } else {
+                barra_ret(dc,BARRA_LINHA,r.x + 8,r.y+r.h - 1,r.w - 16,1)
+            }
+            if normal != 0 { let _ = BarraWin.selecionar(dc,normal) }
+            painel_recorte(dc,barra_nome(dc,s.nome,r.w - 20),BARRA_FORTE,r.x + 10,r.y + 2,r.w - 20,19)
+            if legenda != 0 { let _ = BarraWin.selecionar(dc,legenda) }
+            barra_texto(dc,painel_status(s),if s.erro.is_empty() {BARRA_TEXTO} else {PAINEL_FALHA},
+                r.x + 10,r.y + 20,r.w - 20,18,0)
+        }
+        painel_navegacao(dc,m,false,f.inicio,fim,f.shots.len())
+        let detalhe = ""
+        if selecionado {
+            let s = f.shots[f.selecionado]
+            let total = painel_contagem(s.total,"quadro analisado","quadros analisados")
+            let status = painel_status(s)
+            let resumo = if s.erro.is_empty() {"$status   /   $total"} else {status}
+            painel_recorte(dc,resumo,if s.erro.is_empty() {BARRA_TEXTO} else {PAINEL_FALHA},
+                m.grade_x,77,m.grade_w,18)
+            painel_grade(dc,m,f,s,painel_vagas(w,h))
+            detalhe = if !s.erro.is_empty() {"Escolha outro shot na lista"} else if s.alertas.len() == 0 {
+                "Abra o quadro 1 para comparar as versões"
+            } else if w >= 1000 {
+                "Clique para comparar   •   A borda indica a seleção   •   O retângulo marca a área suspeita"
+            } else {"Clique em um quadro para comparar as versões"}
+        } else {
+            painel_recorte(dc,"Abra o índice de uma fila de QC para começar.",BARRA_TEXTO,m.grade_x,77,m.grade_w,18)
+        }
+        let dica = if w >= 700 {"Esc  Voltar do vídeo ao relatório"} else {"Esc  Voltar do vídeo"}
+        let dica_w = barra_medir(dc,dica)
+        let texto_pe = if f.aviso.is_empty() {detalhe} else {f.aviso}
+        painel_recorte(dc,texto_pe,BARRA_TEXTO,14,m.pe_y + 1,w - dica_w - 46,PAINEL_RODAPE_H - 1)
+        barra_texto(dc,dica,BARRA_TEXTO,w - dica_w - 14,m.pe_y + 1,dica_w,PAINEL_RODAPE_H - 1,2)
+    }
+
+    let _restaurou = BarraWin.restaurar(dc,estado)
+    if normal != 0 { let _ = BarraWin.apagar(normal) }
+    if titulo != 0 { let _ = BarraWin.apagar(titulo) }
+    if legenda != 0 { let _ = BarraWin.apagar(legenda) }
+}

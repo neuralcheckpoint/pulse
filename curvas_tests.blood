@@ -1,0 +1,70 @@
+namespace motor
+
+test "QC temporal preenche quadros pulados, mantém ordem e não duplica o quadro do visor" {
+    let c=Curvas {}
+    let r=Revisao {fonte_total:5,qc_temporal:true}
+    let p:Vec<u8>=Vec.filled(64*36*4,64)
+    curvas_tempo(mut c,p,64,36,0)
+    curvas_tempo(mut c,p,64,36,3)
+    curvas_tempo(mut c,p,64,36,4)
+    assert c.quadros.len()==1 && c.pares.contains(4)
+    let anterior=AnaliseGrade {}
+    for q in 0..5 {
+        for i in 0..64*36 {p[i*4+3]=(64+q*10).to_u8()}
+        let atual=analise_grade(p,64,36)
+        let linha=curvas_linha(q,anterior,atual,q>0)
+        revisao_qc_linha(mut r,mut c,"0.25,0,0|$linha")
+        anterior=move atual
+    }
+    assert r.medidas.len()==5 && r.qc_erro.is_empty()
+    assert c.alfa && c.quadros.len()==4
+    for i in 1..5 {
+        if c.pares.get_view(i) is .Some(f) {assert f.mapa.len()==288}
+        else {assert false}
+    }
+    assert c.matte.len()==4
+    assert std.f32.abs((c.matte.get_cloned(1) ?? -1.0)-10.0)<0.0001
+    assert curvas_temporais(c,[],1,false).contains("[[2.0,")
+}
+
+test "QC temporal preserva índices após erro e aceita CSV legado da varredura EXR" {
+    let c=Curvas {}
+    let r=Revisao {fonte_total:5,qc_temporal:true,qc_descartar:true}
+    revisao_qc_linha(mut r,mut c,"")
+    r.qc_descartar=false
+    revisao_qc_linha(mut r,mut c,"0,-1,64")
+    let l=CurvasLinha {q:1,tremor:8.0,alfa:true}
+    let texto=std.json.encode(l)
+    revisao_qc_linha(mut r,mut c,"0.25,0,0|$texto")
+    assert r.medidas.len()==3 && c.quadros.is_empty()
+    assert r.medidas[0].flags==64 && r.medidas[1].flags==64 && r.medidas[2].flags==0
+    assert !r.qc_erro.is_empty()
+    r.qc_temporal=false
+    revisao_qc_linha(mut r,mut c,"0.25,0.1,1")
+    assert r.medidas.len()==4 && r.medidas[3].flags==1
+    assert c.quadros.is_empty()
+}
+
+test "QC HEVC planar cede a vez sem espera fixa" {
+    let m=VideoInfo {w:3840,h:2160,fps:30.0,total:900,hw_codec:2}
+    assert revisao_pausa_qc(m)==125
+    m.planar709=true
+    assert revisao_ceder(m,true,true) && revisao_pausa_qc(m)==0
+    m.hw_codec=1
+    assert !revisao_ceder(m,true,true) && revisao_pausa_qc(m)==125
+}
+
+
+test "QC temporal ignora buraco, aceita key sem mapa e respeita teto total" {
+    let c=Curvas {}
+    let a=AnaliseGrade {w:1,h:1,luma:[0],alfa:[9000]}
+    let b=AnaliseGrade {w:1,h:1,luma:[0],alfa:[11570]}
+    assert curvas_receber(mut c,curvas_linha(1,a,b,false),1)
+    assert c.alfa && c.quadros.is_empty()
+    assert curvas_receber(mut c,curvas_linha(2,a,b,true),2)
+    assert c.quadros==[2] && c.pares.len()==0 && (c.matte.get_cloned(2) ?? -1.0)==10.0
+    c.quadros=Vec.filled(CURVAS_LIMITE,0)
+    assert curvas_receber(mut c,curvas_linha(3,a,b,true),3)
+    assert c.quadros.len()==CURVAS_LIMITE && !c.matte.contains(3)
+}
+

@@ -1,0 +1,87 @@
+namespace motor
+
+
+test "contador de tela separa segundos e quadros com FPS fracionário" {
+    assert barra_tempo(23,23.976) == "00:00.23"
+    assert barra_tempo(24,23.976) == "00:01.00"
+    assert barra_tempo(49,23.976) == "00:02.01"
+    assert barra_tempo(1440,24.0) == "01:00.00"
+    assert barra_tempo(std.u64.MAX,1.0) == "—"
+    assert barra_fps(24.0) == "24 fps"
+    assert barra_fps(23.976) == "23.976 fps"
+}
+
+test "clique e desenho usam as mesmas bordas do trilho" {
+    let w:i32 = 359
+    assert UI_TRILHO_INICIO == 184 && ui_trilho_fim_tela(w) == 284
+    assert ui_scrub(183,w,48) is .None
+    assert ui_scrub(184,w,48) is .Some(0)
+    assert ui_scrub(234,w,48) is .Some(24)
+    assert ui_scrub(284,w,48) is .Some(47)
+    assert ui_scrub(285,w,48) is .None
+    assert ui_scrub(184,259,48) is .None
+    assert ui_scrub(234,w,0) is .None
+    assert barra_x_quadro(4,10,UI_TRILHO_INICIO,ui_trilho_fim_tela(w)) == 229
+    assert barra_x_quadro(9,10,UI_TRILHO_INICIO,ui_trilho_fim_tela(w)) == 279
+}
+
+test "roda preserva a gradação e os limites de volume e exposição" {
+    assert ui_volume_roda(50,1.0) == 55
+    assert ui_volume_roda(50,-0.5) == 47
+    assert ui_volume_roda(1,-1.0) == 0
+    assert ui_volume_roda(99,1.0) == 100
+    assert ui_exposicao_roda(0.5,-1.0) == 0.0
+    assert ui_exposicao_roda(0.0,0.5) == 0.25
+    assert ui_exposicao_roda(-23.75,-1.0) == -24.0
+    assert ui_exposicao_roda(23.75,1.0) == 24.0
+}
+
+// Propriedades do layout e do arrasto de FPS usados como referência no port do Rust.
+priv fn ui_trilho_inicio(caixa_direita: f32, ponta: f32) -> f32 {
+    caixa_direita + 12.0 + ponta + 10.0
+}
+
+priv fn ui_trilho_fim(area_direita: f32, ponta: f32) -> f32 {
+    area_direita - 12.0 - ponta - 10.0
+}
+
+priv fn ui_revisao_x(esquerda: f32, largura: f32, indice: u64, total: u64) -> f32 {
+    // Preserva a ordem usada pelas faixas de revisão.
+    esquerda + largura * indice.to_f32() / total.to_f32()
+}
+
+priv fn ui_anotacao_x(esquerda: f32, largura: f32, indice: u64, total: u64) -> f32 {
+    let ultimo = std.u64.saturating_sub(total, 1)
+    let quadro = if indice < ultimo { indice } else { ultimo }
+    esquerda + quadro.to_f32() / total.to_f32() * largura
+}
+
+priv fn ui_vaga_esquerda(direita: f32, largura: f32) -> f32 {
+    direita - largura
+}
+
+priv fn ui_vaga_proxima(direita: f32, largura: f32) -> f32 {
+    direita - (largura + 16.0)
+}
+
+priv fn ui_nome_espaco(largura: f32, menu_versao: f32) -> f32 {
+    largura - 28.0 - menu_versao
+}
+
+priv fn ui_fps_arrasto(fps: f64, delta: f64) -> f64 {
+    let novo = fps + delta * 0.1
+    std.f64.clamp(std.f64.round(novo * 10.0) / 10.0, 1.0, 240.0)
+}
+
+test "referência Rust para faixas e controles sem correspondência direta na tela nativa" {
+    assert ui_trilho_inicio(100.0,30.0) == 152.0
+    assert ui_trilho_fim(500.0,30.0) == 448.0
+    assert ui_revisao_x(10.0,100.0,4,10) == 50.0
+    assert ui_anotacao_x(10.0,80.0,10,4) == 70.0
+    assert ui_vaga_esquerda(200.0,22.0) == 178.0
+    assert ui_vaga_proxima(200.0,22.0) == 162.0
+    assert ui_nome_espaco(150.0,50.0) == 72.0
+    assert ui_fps_arrasto(24.0,2.0) == 24.2
+    assert ui_fps_arrasto(24.0,-1000.0) == 1.0
+    assert ui_fps_arrasto(24.0,10000.0) == 240.0
+}

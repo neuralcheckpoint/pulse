@@ -1,0 +1,83 @@
+namespace motor
+
+priv fn na_faixa(quadro: u64, ini: u64, fim: u64) -> bool {
+    ini <= quadro && quadro <= fim
+}
+
+pub fn transporte_base(atual: u64, ini: u64, fim: u64) -> u64 {
+    if na_faixa(atual, ini, fim) { atual } else { ini }
+}
+
+pub fn transporte_audio(fonte_com_audio: bool, marcha: i32) -> bool {
+    fonte_com_audio && -2 <= marcha && marcha <= 2
+}
+
+pub fn transporte_velocidade(marcha: i32) -> f64 {
+    marcha.to_f64().exp2()
+}
+
+priv fn transporte_passo_ms(fps: f64, vel: f64) -> f64 {
+    1000.0 / (fps * vel)
+}
+
+priv fn transporte_reiniciar_faixa(atual: u64, ini: u64, fim: u64) -> bool {
+    atual >= fim || atual < ini
+}
+
+test "player calcula marcha, autorização de áudio e passo em milissegundos" {
+    assert transporte_audio(true, -2)
+    assert !transporte_audio(true, -3)
+    assert !transporte_audio(false, 0)
+    assert transporte_velocidade(-3) == 0.125
+    assert transporte_velocidade(2) == 4.0
+    assert transporte_passo_ms(32.0, 0.5) == 62.5
+}
+
+test "player entra na faixa, avança entre in e out e volta ao chegar no out" {
+    assert transporte_base(7, 8, 12) == 8
+    assert transporte_base(12, 8, 12) == 12
+    assert transporte_reiniciar_faixa(7, 8, 12)
+    assert !transporte_reiniciar_faixa(8, 8, 12)
+    assert !transporte_reiniciar_faixa(11, 8, 12)
+    assert transporte_reiniciar_faixa(12, 8, 12)
+    assert transporte_reiniciar_faixa(13, 8, 12)
+    assert transporte_reiniciar_faixa(8, 8, 8)
+}
+
+priv fn quadros_inteiros(x: f64) -> u64 {
+    if x.is_nan() || x <= 0.0 { return 0 }
+    if x >= std.u64.MAX.to_f64() { return std.u64.MAX }
+    x.to_u64()
+}
+
+priv fn transporte_moveu(antes:u64,atual:u64,com_audio:bool,ultimo:u64)->bool {
+    antes!=atual || (com_audio && ultimo!=atual)
+}
+
+priv fn transporte_alvo_audio(tempo: f64, fps: f64) -> u64 {
+    quadros_inteiros(tempo * fps + 0.001)
+}
+
+priv fn transporte_acordar_audio(alvo: u64, tempo: f64, fps: f64, vel: f64) -> f64 {
+    ((alvo + 1).to_f64() / fps - tempo) / vel
+}
+
+priv fn transporte_acao_fim(alvo: u64, fim: u64, emenda: bool) -> u8 {
+    if alvo <= fim { return 0 }
+    if emenda { 2 } else { 1 }
+}
+
+
+priv fn transporte_drenar(ultimo:u64,alvo:u64,continuo:bool=false)->bool {
+    // A seek during playback also costs a GOP on each stream.
+    let limite:u64=if continuo {48} else {16}
+    ultimo<alvo && alvo-ultimo>1 && alvo-ultimo<=limite
+}
+
+test "relógio de áudio só descarta quadros intermediários de saltos curtos" {
+    assert transporte_drenar(5,53,true) && !transporte_drenar(5,54,true)
+    assert !transporte_drenar(std.u64.MAX,0)
+    assert !transporte_drenar(5,4) && !transporte_drenar(5,5)
+    assert !transporte_drenar(5,6) && transporte_drenar(5,7)
+    assert transporte_drenar(5,21) && !transporte_drenar(5,22)
+}

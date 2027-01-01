@@ -1,0 +1,250 @@
+namespace motor
+
+priv struct Comparacao {
+ caminho: str = "", serie: Vec<str> = [], info: VideoInfo, total: u64 = 0,
+ pixels: Vec<u8> = [], stream: u64 = 0, fim_stream:u64=0, quadro: u64 = std.u64.MAX,
+ cor_pronta:bool=false,
+}
+
+priv fn comparacao_abrir(caminho: str, info: VideoInfo) -> Comparacao needs { std.sys.Fs } {
+ if info.w <= 0 || info.h <= 0 || info.w > 32768 || info.h > 32768 || info.total == 0 {
+    return Comparacao {info: video_empty()}
+ }
+ let lista = serie(caminho)
+ let total = if lista.is_empty() {info.total} else {lista.len()}
+ Comparacao {caminho:caminho.clone(),serie:move lista, info:info, total:total,
+    pixels:Vec.filled(info.w.to_u64()*info.h.to_u64()*4,0)}
+}
+
+priv fn fonte_numero(lista: Vec<str>, indice: u64) -> u64 {
+ if lista.is_empty() {indice+1} else {numero_serie(lista[indice])}
+}
+
+priv fn fonte_indice(lista: Vec<str>, total: u64, numero: u64) -> u64 {
+ if lista.is_empty() {return std.num.min(total, std.num.max(1,numero))-1}
+ let em = 0
+ let fim = lista.len()-1
+ while em < fim {
+    let meio = em+(fim-em)/2
+    if numero_serie(lista[meio]) < numero {em = meio+1} else {fim = meio}
+ }
+ if em > 0 {
+    let depois = numero_serie(lista[em])
+    let antes = numero_serie(lista[em-1])
+    if depois > numero && numero-antes <= depois-numero {return em-1}
+ }
+ em
+}
+
+priv fn comparacao_indice(a: Vec<str>, b: Vec<str>, total_a: u64, total_b: u64, atual: u64) -> u64 {
+ if total_a == 0 || total_b == 0 {return 0}
+ if fonte_numero(a,0) > fonte_numero(b,total_b-1) ||
+    fonte_numero(b,0) > fonte_numero(a,total_a-1) {return std.num.min(atual,total_b-1)}
+ fonte_indice(b,total_b,fonte_numero(a,atual))
+}
+
+priv fn info_comparacao(path:str,cor:ExrCor)->VideoInfo needs {VideoWin} {
+ if path.is_empty() {return video_empty()}
+ if video_is_exr(path) {return exr_video(exr_sondar(path,cor))}
+ sondar(path)
+}
+priv fn comparacao_ler(mut b: Comparacao, alvo: u64,camada:str,s:Estado,cor:ExrCor) -> bool needs { VideoWin } {
+ if alvo>=b.total {return false}
+ if b.quadro == alvo {return true}
+ let exr=video_is_exr(b.caminho)
+ let adiantar_b=!exr && b.serie.is_empty() && !b.info.imagem && !video_cor_ativa(b.info,s,cor)
+ // Short forward jumps keep the current decoder and consume intervening frames.
+ // If the pipe has already failed, the normal seek below still gets a chance.
+ if !exr && !b.info.imagem && b.serie.is_empty() && b.stream!=0 &&
+    b.quadro!=std.u64.MAX && alvo>b.quadro && transporte_drenar(b.quadro,alvo,s.tocando) {
+    for q in (b.quadro+1)..=alvo {
+       if !video_consumir(b.stream,mut b.pixels,adiantar_b,q!=alvo) {break}
+       if q==alvo {b.quadro=alvo;return true}
+    }
+ }
+ if exr {
+    if b.quadro==std.u64.MAX || b.quadro+1!=alvo || alvo>=b.fim_stream {
+       fechar_video(b.stream)
+       let (stream,fim) = exr_iniciar(b.caminho,b.serie,alvo,b.info,camada,s.stops,cor)
+       b.stream=stream
+       b.fim_stream=fim
+    }
+ } else if !b.serie.is_empty() || b.quadro == std.u64.MAX || b.quadro+1 != alvo {
+    fechar_video(b.stream)
+    b.cor_pronta = video_cor_ativa(b.info,s,cor)
+    b.stream = if adiantar_b && b.info.w>=3840 {iniciar_video_reproducao(b.caminho,alvo,b.info.fps,b.info,false,0,0)}
+               else if b.serie.is_empty() {iniciar_video_vista(b.caminho,alvo,b.info.fps,b.info,s,cor)}
+               else {iniciar_video_vista(b.serie[alvo],0,b.info.fps,b.info,s,cor)}
+ }
+ if !video_consumir(b.stream,mut b.pixels,adiantar_b,false,b.info.hw_codec==3) {
+    fechar_video(b.stream)
+    b.stream = 0
+    b.quadro = std.u64.MAX
+    return false
+ }
+ b.quadro = alvo
+ true
+}
+
+priv fn comparacao_cortina(mut a:[u8],b:[u8],w:i32,h:i32,coluna:u64) {
+ if !cor_tamanho(a,w,h) || a.len()!=b.len() {return}
+ let linha=w.to_u64()*4
+ let desde=std.num.min(coluna,w.to_u64())*4
+ if desde==linha {return}
+ for y in 0..h.to_u64() {
+    let inicio=y*linha+desde
+    let fim=(y+1)*linha
+    let _=std.slice.copy_from(mut a[inicio..fim],b[inicio..fim])
+ }
+}
+
+priv fn comparacao_modo(texto: str) -> u64 {
+ match texto {"cortina"=>1,"so-b"=>2,"diferenca"=>3,"lado-a-lado"=>4,_=>0}
+}
+
+priv fn comparacao_tecla(modo: u64, atual: u64, shift: bool) -> u64 {
+ if shift {return match modo {1=>4,4=>3,3=>2,_=>1}}
+ if atual > 0 {0} else {modo}
+}
+
+@derive(Copy)
+priv struct QuadroVisor {x:i32,y:i32,w:i32,h:i32}
+priv fn quadro_visor(iw: i32, ih: i32, x: i32, y: i32, w: i32, h: i32, zoom: f64) -> QuadroVisor {
+ let es = std.num.min(std.num.max(16.0,w.to_f64()-48.0)/iw.to_f64(),
+                      std.num.max(16.0,h.to_f64()-48.0)/ih.to_f64()) * zoom
+ let dx = std.f64.round(es*iw.to_f64()).to_i32()
+ let dy = (es*ih.to_f64()).to_i32()
+ QuadroVisor {x:x+(w-dx)/2,y:y+(h-dy)/2,w:dx,h:dy}
+}
+
+priv fn comparacao_reusar_visor(modo:u64,iw:i32,ih:i32,b:VideoInfo)->bool {
+ modo == 2 && iw == b.w && ih == b.h
+}
+
+priv fn comparacao_ret_base(s:Estado,normal:RetVisor,caixa:RetVisor,iw:i32,ih:i32,b:VideoInfo,modo:u64)->QuadroVisor {
+ if comparacao_reusar_visor(modo,iw,ih,b) {
+    return QuadroVisor {x:normal.x,y:normal.y,w:normal.w,h:normal.h}
+ }
+ let rc = quadro_visor(iw,ih,caixa.x,caixa.y,if modo == 4 {caixa.w/2} else {caixa.w},caixa.h,s.zoom)
+ rc.x += s.visor.pan_x.to_i32()
+ rc.y += s.visor.pan_y.to_i32()
+ let r = estab_ret(s.estab,RetVisor {x:rc.x,y:rc.y,w:rc.w,h:rc.h},iw,ih)
+ rc.x = r.x
+ rc.y = r.y
+ rc
+}
+
+priv fn comparacao_ret_b(r:QuadroVisor,b:VideoInfo,iw:i32,ih:i32,modo:u64,direita_a:i32)->QuadroVisor {
+ if comparacao_reusar_visor(modo,iw,ih,b) {return r}
+ let altura = std.num.max(1,(r.w.to_f64()*b.h.to_f64()/b.w.to_f64()).to_i32())
+ QuadroVisor {x:r.x+(if modo == 4 {direita_a} else {0}),y:r.y,w:r.w,h:altura}
+}
+
+
+priv fn imagem_comparacao(dc: u64, pixels: [u8], s: Estado, r: QuadroVisor, iw: i32, ih: i32,
+                          esquerda: i32, topo: i32, direita: i32, fundo: i32,exr:bool,pronta:bool) -> bool needs { Win, BarraWin } {
+ if esquerda >= direita || topo >= fundo {return false}
+ let estado = BarraWin.salvar(dc)
+ if estado == 0 {return false}
+ let _ = Win.limitar(dc,esquerda,topo,direita,fundo)
+ let ok = if (pronta || (s.canal == 0 && s.stops == 0.0)) && s.diag == 0 {
+    imagem(dc,pixels,r.x,r.y,r.w,r.h,iw,ih)
+ } else {
+    let cor: Vec<u8> = []
+    cor.push_bytes(pixels)
+    colorir_quadro(mut cor,iw,ih,if pronta {0} else {s.canal},if pronta || exr {0.0} else {s.stops},s.diag)
+    imagem(dc,cor,r.x,r.y,r.w,r.h,iw,ih)
+ }
+ let _ = BarraWin.restaurar(dc,estado)
+ ok
+}
+
+priv fn pintar_comparacao(dc: u64,s: Estado,a: [u8],b: Comparacao,r: QuadroVisor,
+                          w: i32,y: i32,h: i32,iw: i32,ih: i32,modo: u64,exr_a:bool) -> bool needs { Win, BarraWin } {
+ let lado = modo == 4
+ let direita_a = if lado {w/2} else {w}
+ let corte = if modo == 1 {std.num.max(0,std.num.min(w,r.x+(s.cortina*r.w.to_f64()).to_i32()))} else {direita_a}
+ if b.quadro == std.u64.MAX || modo == 0 || (modo == 3 && s.tocando) {
+    return imagem_comparacao(dc,a,s,r,iw,ih,0,y,w,y+h,exr_a,s.video_cor_pronta)
+ }
+ if modo == 3 {
+    if iw == b.info.w && ih == b.info.h {
+       let diferenca: Vec<u8> = []
+       diferenca.push_bytes(a)
+       colorir_temporal(mut diferenca,b.pixels)
+       return imagem_comparacao(dc,diferenca,s,r,iw,ih,0,y,w,y+h,exr_a,s.video_cor_pronta)
+    }
+    let ok = imagem_comparacao(dc,a,s,r,iw,ih,0,y,w,y+h,exr_a,s.video_cor_pronta)
+    barra_texto(dc,"Diferença ×8 exige A e B do mesmo tamanho",0x00d8edff,24,y+8,w-48,24,36)
+    return ok
+ }
+ let rb = comparacao_ret_b(r,b.info,iw,ih,modo,direita_a)
+ let desenhou_a = modo != 2 && imagem_comparacao(dc,a,s,r,iw,ih,0,y,corte,y+h,exr_a,s.video_cor_pronta)
+ let inicio_b = if modo == 2 {0} else {corte}
+ let desenhou_b = imagem_comparacao(dc,b.pixels,s,rb,b.info.w,b.info.h,inicio_b,y,w,y+h,video_is_exr(b.caminho),b.cor_pronta)
+ if (modo == 1 || lado) && corte > 0 && corte < w {
+    barra_ret(dc,0x00808080,corte,y,1,h)
+ }
+ desenhou_a || desenhou_b
+}
+
+test "B alinha pelo número mais perto ou pela posição sem faixa comum" {
+ let a:Vec<str> = ["a.1001.exr","a.1002.exr","a.1003.exr","a.1004.exr","a.1005.exr"]
+ let b:Vec<str> = ["b.1002.exr","b.1006.exr"]
+ assert comparacao_indice(a,b,5,2,0) == 0
+ assert comparacao_indice(a,b,5,2,3) == 0
+ assert comparacao_indice(a,b,5,2,4) == 1
+ assert comparacao_indice(a,[],5,3,4) == 2
+}
+
+test "C preserva o modo visual e Shift+C avança na ordem do Rolo" {
+ assert comparacao_tecla(1,1,false) == 0
+ assert comparacao_tecla(4,0,false) == 4
+ assert comparacao_tecla(1,1,true) == 4
+ assert comparacao_tecla(4,0,true) == 3
+ assert comparacao_tecla(3,3,true) == 2
+ assert comparacao_tecla(2,2,true) == 1
+}
+
+test "So B de mesmo tamanho usa o retangulo normal com arredondamento de zoom e pan" {
+ let area = visor_area(1280,800,false,false)
+ let b = VideoInfo {w:320,h:180,total:1,fps:24.0}
+ let s = novo()
+ let padrao = visor_centro(area,visor_escala(area,b.w,b.h),b.w,b.h,0.0,0.0)
+ let base = comparacao_ret_base(s,padrao,area,b.w,b.h,b,2)
+ let rb = comparacao_ret_b(base,b,b.w,b.h,2,1280)
+ assert rb.x == 52 && rb.y == 58 && rb.w == 1177 && rb.h == 662
+ s.zoom = 1.03
+ s.visor.pan_x = 0.75
+ s.visor.pan_y = -0.75
+ let zoom = visor_centro(area,visor_escala(area,b.w,b.h)*s.zoom,b.w,b.h,s.visor.pan_x,s.visor.pan_y)
+ let base_zoom = comparacao_ret_base(s,zoom,area,b.w,b.h,b,2)
+ let rb_zoom = comparacao_ret_b(base_zoom,b,b.w,b.h,2,1280)
+ assert rb_zoom.w == zoom.w && rb_zoom.h == zoom.h
+ assert rb_zoom.x == zoom.x && rb_zoom.y == zoom.y
+}
+
+test "Comparacao preserva a geometria legada da cortina inicial" {
+ let area = visor_area(1280,800,false,false)
+ area.h += 2
+ let b = VideoInfo {w:320,h:180,total:1,fps:24.0}
+ let s = novo()
+ let normal = visor_centro(area,visor_escala(area,b.w,b.h),b.w,b.h,0.0,0.0)
+ let base = comparacao_ret_base(s,normal,area,b.w,b.h,b,1)
+ let rb = comparacao_ret_b(base,b,b.w,b.h,1,1280)
+ assert base.x == 50 && base.y == 58 && base.w == 1180 && base.h == 664
+ assert rb.x == base.x && rb.y == base.y && rb.w == base.w && rb.h == 663
+}
+
+// At the cut, source pixel ownership and all four channels stay exact.
+test "cortina CPU copia só a metade pedida em todas as linhas" {
+    let a:Vec<u8>=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]
+    let b:Vec<u8>=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
+    comparacao_cortina(mut a,b,2,2,1)
+    assert a==[1,2,3,4,24,25,26,27,9,10,11,12,32,33,34,35]
+    comparacao_cortina(mut a,b,2,2,2)
+    assert a==[1,2,3,4,24,25,26,27,9,10,11,12,32,33,34,35]
+    comparacao_cortina(mut a,b,2,2,0)
+    assert a==b
+}
+

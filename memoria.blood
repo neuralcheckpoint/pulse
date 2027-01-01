@@ -1,0 +1,120 @@
+namespace motor
+
+priv fn memoria_orcamento_previa(total:u64,livre:u64,ocupado:u64)->u64 {
+    let reserva=std.num.max(total/8,2147483648)
+    let teto=std.num.min(total/4,17179869184)
+    std.num.min(teto,std.u64.saturating_sub(std.u64.saturating_add(livre,ocupado),reserva))
+}
+
+priv fn memoria_custo_previa(bytes:u64)->u64 {std.u64.saturating_add(bytes,64)}
+
+priv fn memoria_slots_previa(teto:u64,bytes:u64,leve:bool,tocando:bool,fps:f64,faixa:u64)->u64 {
+    if bytes==0 {return 0}
+    let limite=std.num.min(2048,teto/memoria_custo_previa(bytes))
+    // Uma passagem linear maior que o cache não reutiliza todo o histórico.
+    if !leve {
+        if faixa<=limite || bytes<8388608 {return limite}
+        return std.num.min(limite,std.num.min(2147483648/memoria_custo_previa(bytes),
+            std.f64.clamp(std.f64.ceil(fps*3.0),2.0,2048.0).to_u64()))
+    }
+    let slots=std.num.min(limite,2147483648/memoria_custo_previa(bytes))
+    if !tocando {return std.num.min(slots,1)}
+    let segundo=std.f64.clamp(std.f64.ceil(fps),2.0,2048.0).to_u64()
+    let janela=if faixa<=segundo*6 {std.num.max(2,faixa)} else {segundo}
+    std.num.min(slots,janela)
+}
+
+priv fn memoria_limitar_previa(mut cache:Map<u64,Vec<u8>>,limite:u64) {
+    if limite==0 && !cache.is_empty() {cache=Map.new<u64,Vec<u8>>();return}
+    while cache.len()>limite {
+        let chave=cache.keys_view()[0]
+        let _=cache.shift_remove(chave)
+    }
+}
+
+priv fn memoria_gravar_previa(mut cache:Map<u64,Vec<u8>>,limite:u64,q:u64,pixels:[u8]) {
+    if limite==0 {return}
+    // Recicle um slot inteiro quando a janela avança, sem zerar 32 MiB por quadro UHD.
+    let quadro:Vec<u8>=[]
+    if cache.len()>=limite && !cache.contains(q) {
+        let antigo=cache.keys_view()[0]
+        quadro=cache.shift_remove(antigo) ?? []
+        memoria_limitar_previa(mut cache,limite-1)
+    }
+    if quadro.len()==pixels.len {
+        let _=std.slice.copy_from(mut quadro,pixels)
+    } else {
+        quadro=Vec.with_capacity<u8>(pixels.len)
+        quadro.push_bytes(pixels)
+    }
+    cache.insert(q,move quadro)
+}
+
+priv fn memoria_ler_previa(cache:Map<u64,Vec<u8>>,q:u64,mut pixels:[u8])->bool {
+    let .Some(quadro)=cache.get_view(q) else {return false}
+    if quadro.len()!=pixels.len {return false}
+    let _=std.slice.copy_from(mut pixels,quadro.view_of())
+    true
+}
+
+// Preserve the order for the caller's interval validation.
+priv fn memoria_faixa_retomada(total: u64, inicio: u64, fim: u64) -> (u64, u64) {
+    let ultimo = std.u64.saturating_sub(total, 1)
+    (std.num.min(ultimo, inicio), std.num.min(ultimo, fim))
+}
+
+test "cache de previas diminui sob pressao e preserva reserva do sistema" {
+    let g:u64=1073741824
+    assert memoria_orcamento_previa(8*g,6*g,0)==2*g
+    assert memoria_orcamento_previa(128*g,100*g,0)==16*g
+    assert memoria_orcamento_previa(32*g,3*g,2*g)==g
+    assert memoria_orcamento_previa(32*g,g,g)==0
+    assert memoria_orcamento_previa(std.u64.MAX,std.u64.MAX,std.u64.MAX)==16*g
+}
+
+test "cache de previas guarda uma janela parcial e copia somente hits exatos" {
+    let cache=Map.new<u64,Vec<u8>>()
+    let buffer:Vec<u8>=[0,0]
+    let limite=memoria_slots_previa(132,2,false,true,24.0,1000)
+    assert limite==2
+    memoria_gravar_previa(mut cache,limite,5,[15,16])
+    memoria_gravar_previa(mut cache,limite,6,[25,26])
+    memoria_gravar_previa(mut cache,limite,7,[35,36])
+    assert cache.len()==2 && !cache.contains(5)
+    assert memoria_ler_previa(cache,6,mut buffer) && buffer[0]==25
+    assert !memoria_ler_previa(cache,5,mut buffer) && buffer[0]==25
+    memoria_limitar_previa(mut cache,1)
+    assert !cache.contains(6) && cache.contains(7)
+    memoria_limitar_previa(mut cache,0)
+    assert cache.is_empty()
+}
+
+test "modo leve distingue pausa loop curto e janela de reproducao" {
+    let teto:u64=1073741824
+    assert memoria_slots_previa(teto,1000,true,false,24.0,100)==1
+    assert memoria_slots_previa(teto,1000,true,true,24.0,120)==120
+    assert memoria_slots_previa(teto,1000,true,true,24.0,200)==24
+}
+
+test "retomada limita in e out sem corrigir intervalo invertido" {
+    assert memoria_faixa_retomada(0, 4, 3) == (0, 0)
+    assert memoria_faixa_retomada(12, 8, 3) == (8, 3)
+    assert memoria_faixa_retomada(12, 3, std.u64.MAX) == (3, 11)
+}
+
+// A sparse cache can satisfy only part of the next pass. Keep the live
+// decoder aligned instead of seeking at the first hole after every wrap.
+priv fn memoria_fluxo_continuo(com_som:bool,video:bool,bytes:u64,cobertos:u64,total:u64)->bool {
+    com_som && video && bytes>=8388608 && cobertos<total
+}
+
+test "volta UHD com áudio usa o fluxo até completar o cache" {
+    assert memoria_fluxo_continuo(true,true,33177600,35,121)
+    assert !memoria_fluxo_continuo(true,true,33177600,121,121)
+    assert !memoria_fluxo_continuo(false,true,33177600,35,121)
+    assert !memoria_fluxo_continuo(true,false,33177600,35,121)
+    assert !memoria_fluxo_continuo(true,true,1000,35,121)
+    let m=VideoInfo {w:3840,h:2160,fps:24.0,total:121,hw_codec:3}
+    assert !video_volta_janela(m,99) && video_volta_janela(m,99,true)
+    assert !video_volta_janela(m,96,true) && !video_volta_janela(m,121,true)
+}

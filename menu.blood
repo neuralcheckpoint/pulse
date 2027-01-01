@@ -1,0 +1,647 @@
+namespace motor
+
+priv const MENU_CAMADA:u64=1
+priv const MENU_CANAL:u64=2
+priv const MENU_COR:u64=3
+priv const MENU_COMPARAR:u64=4
+priv const MENU_TOCAR:u64=5
+priv const MENU_QUADRO:u64=6
+priv const MENU_SESSAO:u64=7
+priv const MENU_FS:u64=8
+priv const MENU_IDIOMA:u64=9
+priv const MENU_AUDIO:u64=10
+priv const MENU_SUB:u64=11
+priv const MENU_REVISAO:u64=12
+priv const MENU_DESEMPENHO:u64=13
+priv const MENU_DOWNLOAD:u64=50000
+priv const MENU_CONFIRMAR_FFMPEG:u64=50001
+priv const MENU_CONFIRMAR_OCIO:u64=50002
+priv const MENU_BAIXAR_FFMPEG:u64=50003
+priv const MENU_BAIXAR_OCIO:u64=50004
+priv const MENU_CANCELAR_DOWNLOAD:u64=50005
+
+priv const MENU_CTRL:u64=256
+priv const MENU_SHIFT:u64=512
+priv const MENU_ALT:u64=1024
+priv const MENU_ABRIR:u64=2048
+priv const MENU_ABRIR_B:u64=2049
+priv const MENU_ABRIR_SESSAO:u64=2050
+priv const MENU_FECHAR_B:u64=2051
+priv const MENU_OCIO:u64=2052
+priv const MENU_SRGB:u64=2053
+priv const MENU_EXPOSICAO_ZERO:u64=2054
+priv const MENU_COPIAR_CAMINHO:u64=2055
+priv const MENU_COPIAR_PIXEL:u64=2056
+priv const MENU_IDIOMA_PT:u64=2057
+priv const MENU_IDIOMA_EN:u64=2058
+priv const MENU_HDR_TM:u64=2059
+priv const MENU_OCIO_VIDEO:u64=2060
+priv const MENU_SUB_OFF:u64=2061
+priv const MENU_PROXY:u64=2062
+priv const MENU_QC_AUTO:u64=2063
+priv const MENU_DEC_AUTO:u64=2064
+priv const MENU_DEC_CPU:u64=2065
+priv const MENU_DEC_GPU:u64=2066
+priv const MENU_EXPORTAR_REVISAO:u64=2096
+priv const MENU_FS_LIMPAR:u64=2097
+priv const MENU_CANAL_0:u64=2100
+priv const MENU_B_0:u64=2120
+priv const MENU_CAMADA_0:u64=4096
+priv const MENU_AUDIO_0:u64=4294967296
+priv const MENU_SUB_0:u64=8589934592
+
+priv const MENU_REVELAR:u64=2084
+priv const MENU_PACOTE:u64=71
+priv const MENU_PRESET:u64=2080
+priv const MENU_TAKES:u64=1
+priv const MENU_EXPORTAR:u64=2
+priv const MENU_CAMERA:u64=4
+priv const MENU_PASTA:u64=8
+priv const MENU_MONITOR:u64=16
+priv const MENU_LEGENDA:u64=32
+
+priv const MENU_LINHA:i32=27
+priv const MENU_TOPO:i32=32
+priv const MENU_RODAPE:i32=24
+
+priv struct ItemMenu {
+    nome:str, tecla:str="", codigo:u64=0, pagina:u64=0,
+    habilitado:bool=true, ativo:bool=false,
+}
+@derive(Copy)
+priv struct DadosMenu {
+    camada:u64, exr:bool, ocio:bool, comparavel:bool, tem_b:bool, modo_b:u64,
+    revisao:bool, tem_quadro:bool, tem_pixel:bool, tem_midia:bool, extras:u64,
+    video:bool=false, hdr:bool=false, rev_ativa:bool=false, ocio_off:bool=false,
+}
+priv struct ContextoMenu {
+    aberto:bool=false, pagina:u64=0, x:i32=0, y:i32=0,
+    foco:i32=-1, topo:i32=0, anterior:i32=-1, pixel:str="",
+}
+
+priv fn menu_pagina(id:u64,en:bool)->str {
+    match id {
+        MENU_CAMADA=>traduz(en,"Camada EXR","EXR layer"), MENU_CANAL=>traduz(en,"Canal","Channel"), MENU_COR=>traduz(en,"Cor e exposição","Color and exposure"),
+        MENU_COMPARAR=>traduz(en,"Comparar","Compare"), MENU_TOCAR=>traduz(en,"Reprodução","Playback"), MENU_QUADRO=>traduz(en,"Quadro e arquivo","Frame and file"),
+        MENU_SESSAO=>traduz(en,"Sessão","Session"), MENU_FS=>"Frame Store", MENU_IDIOMA=>traduz(en,"Idioma / Language","Language / Idioma"),
+        MENU_AUDIO=>traduz(en,"Faixa de áudio","Audio track"), MENU_SUB=>traduz(en,"Legendas","Subtitles"),
+        MENU_REVISAO=>traduz(en,"Revisar trechos","Review ranges"), MENU_DESEMPENHO=>traduz(en,"Desempenho","Performance"),
+        MENU_DOWNLOAD=>traduz(en,"Dependências","Dependencies"),
+        MENU_CONFIRMAR_FFMPEG=>traduz(en,"Baixar FFmpeg da gyan.dev?","Download FFmpeg from gyan.dev?"),
+        MENU_CONFIRMAR_OCIO=>traduz(en,"Baixar OCIO do PyPI + Python.org?","Download OCIO from PyPI + Python.org?"),
+        MENU_OCIO_CONFIG=>traduz(en,"Configuração OCIO","OCIO configuration"),
+        MENU_OCIO_ENTRADA=>traduz(en,"Entrada","Input"), MENU_OCIO_DISPLAY=>"Display",
+        MENU_OCIO_VIEW=>"View", MENU_OCIO_LOOK=>"Look",
+        MENU_PACOTE=>traduz(en,"Pacote e linhagem","Package and lineage"),
+        _=>traduz(en,"Visor","Viewer"),
+    }
+}
+
+priv fn menu_faixa(nome:str,en:bool)->str {
+    if !en {return nome.clone()}
+    if nome.starts_with("Áudio ") {return "Audio ${nome[7..nome.len()]}"}
+    if nome.starts_with("Legenda ") {return "Subtitle ${nome[8..nome.len()]}"}
+    if nome.starts_with("Externa: ") {return "External: ${nome[9..nome.len()]}"}
+    nome.clone()
+}
+
+priv fn menu_desempenho(mut s:Estado,escolha:u64)->bool {
+    match escolha {
+        MENU_PROXY=>{
+            s.proxy=!s.proxy
+            s.leve=false
+        },
+        MENU_QC_AUTO=>{
+            s.qc_ativo=!(s.qc_ativo && !s.leve && !s.proxy)
+            if s.qc_ativo {s.leve=false;s.proxy=false}
+        },
+        MENU_DEC_AUTO=>{s.decodificador="auto"},
+        MENU_DEC_CPU=>{s.decodificador="cpu"},
+        MENU_DEC_GPU=>{s.decodificador="gpu"},
+        _=>{return false},
+    }
+    true
+}
+
+priv fn menu_itens(pagina:u64,s:Estado,d:DadosMenu,camadas:Vec<str>,fs:FrameStore,faixas:FaixasPlayer)->Vec<ItemMenu> {
+    let itens:Vec<ItemMenu>=[]
+    let cena=(d.extras&MENU_CAMERA)!=0
+    let en=s.idioma_en
+    if pagina==0 {
+        itens.push(ItemMenu {nome:traduz(en,"Abrir mídia…","Open media…"),codigo:MENU_ABRIR})
+        if d.tem_midia {
+            if d.exr {itens.push(ItemMenu {nome:menu_pagina(MENU_CAMADA,en),pagina:MENU_CAMADA,tecla:"›"})}
+            if !cena {
+                itens.push(ItemMenu {nome:menu_pagina(MENU_CANAL,en),pagina:MENU_CANAL,tecla:"›"})
+                itens.push(ItemMenu {nome:menu_pagina(MENU_COR,en),pagina:MENU_COR,tecla:"›"})
+                if !d.revisao {itens.push(ItemMenu {nome:menu_pagina(MENU_COMPARAR,en),pagina:MENU_COMPARAR,tecla:"›"})}
+            }
+            itens.push(ItemMenu {nome:menu_pagina(MENU_TOCAR,en),pagina:MENU_TOCAR,tecla:"›"})
+            if !d.revisao && !cena {
+                if faixas.audios.len()>1 {itens.push(ItemMenu {nome:menu_pagina(MENU_AUDIO,en),pagina:MENU_AUDIO,tecla:"›"})}
+                if !faixas.legendas.is_empty() {itens.push(ItemMenu {nome:menu_pagina(MENU_SUB,en),pagina:MENU_SUB,tecla:"›"})}
+                itens.push(ItemMenu {nome:menu_pagina(MENU_REVISAO,en),pagina:MENU_REVISAO,tecla:"›"})
+                itens.push(ItemMenu {nome:menu_pagina(MENU_DESEMPENHO,en),pagina:MENU_DESEMPENHO,tecla:"›"})
+                itens.push(ItemMenu {nome:menu_pagina(MENU_QUADRO,en),pagina:MENU_QUADRO,tecla:"›"})
+            }
+        }
+        if !d.revisao {itens.push(ItemMenu {nome:menu_pagina(MENU_SESSAO,en),pagina:MENU_SESSAO,tecla:"›"})}
+        if d.tem_midia && !d.revisao {
+            if !cena {itens.push(ItemMenu {nome:menu_pagina(MENU_PACOTE,en),pagina:MENU_PACOTE,tecla:"›"})}
+            if (d.extras&MENU_TAKES)!=0 {itens.push(ItemMenu {nome:traduz(en,"Grade de takes","Takes grid"),tecla:"T",codigo:84})}
+            if (d.extras&MENU_EXPORTAR)!=0 {itens.push(ItemMenu {nome:traduz(en,"Exportar trecho…","Export range…"),tecla:"E",codigo:69})}
+            if (d.extras&MENU_CAMERA)!=0 {itens.push(ItemMenu {nome:traduz(en,"Alternar câmera","Switch camera"),tecla:"C",codigo:67})}
+        }
+        itens.push(ItemMenu {nome:menu_pagina(MENU_DOWNLOAD,en),pagina:MENU_DOWNLOAD,tecla:"›"})
+        itens.push(ItemMenu {nome:menu_pagina(MENU_IDIOMA,en),pagina:MENU_IDIOMA,tecla:"›"})
+        itens.push(ItemMenu {nome:traduz(en,"Atalhos","Shortcuts"),tecla:"F1",codigo:112})
+    } else if pagina==MENU_DOWNLOAD {
+        itens.push(ItemMenu {nome:traduz(en,"Baixar FFmpeg…","Download FFmpeg…"),pagina:MENU_CONFIRMAR_FFMPEG,tecla:"›"})
+        itens.push(ItemMenu {nome:traduz(en,"Baixar OpenColorIO…","Download OpenColorIO…"),pagina:MENU_CONFIRMAR_OCIO,tecla:"›"})
+    } else if pagina==MENU_CONFIRMAR_FFMPEG || pagina==MENU_CONFIRMAR_OCIO {
+        let codigo=if pagina==MENU_CONFIRMAR_FFMPEG {MENU_BAIXAR_FFMPEG} else {MENU_BAIXAR_OCIO}
+        itens.push(ItemMenu {nome:traduz(en,"Cancelar","Cancel"),codigo:MENU_CANCELAR_DOWNLOAD})
+        itens.push(ItemMenu {nome:traduz(en,"Baixar e instalar para este usuário","Download and install for this user"),codigo:codigo})
+    } else if pagina==MENU_IDIOMA {
+        itens.push(ItemMenu {nome:"Português (PT)",codigo:MENU_IDIOMA_PT,ativo:!en})
+        itens.push(ItemMenu {nome:"English (EN)",codigo:MENU_IDIOMA_EN,ativo:en})
+    } else if pagina==MENU_CAMADA {
+        for i in 0..camadas.len() {
+            itens.push(ItemMenu {nome:camadas[i].clone(),codigo:MENU_CAMADA_0+i,ativo:d.camada==i})
+        }
+    } else if pagina==MENU_CANAL {
+        let nomes:Vec<str>=["RGB",traduz(en,"Vermelho","Red"),traduz(en,"Verde","Green"),traduz(en,"Azul","Blue"),"Alpha",traduz(en,"Luminância","Luminance")]
+        let teclas:Vec<str>=["","R","G","B","A","L"]
+        for i in 0..nomes.len() {
+            itens.push(ItemMenu {nome:nomes[i].clone(),tecla:teclas[i].clone(),codigo:MENU_CANAL_0+i,ativo:s.canal==i})
+        }
+        itens.push(ItemMenu {nome:"Scopes",tecla:"W",codigo:87,ativo:s.scopes})
+    } else if pagina==MENU_COR {
+        if d.exr && !d.revisao {
+            itens.push(ItemMenu {nome:"OCIO",codigo:MENU_OCIO,ativo:d.ocio})
+            itens.push(ItemMenu {nome:"sRGB",codigo:MENU_SRGB,ativo:!d.ocio})
+        }
+        if d.video && !d.revisao {
+            if d.hdr {
+                itens.push(ItemMenu {nome:traduz(en,"Tone mapping HDR → SDR","HDR → SDR tone mapping"),codigo:MENU_HDR_TM,ativo:s.hdr_tm})
+            }
+            itens.push(ItemMenu {nome:traduz(en,"Aplicar OCIO no vídeo","Apply OCIO to video"),codigo:MENU_OCIO_VIDEO,
+                habilitado:!d.ocio_off,ativo:s.ocio_video && !d.ocio_off})
+        }
+        itens.push(ItemMenu {nome:traduz(en,"Aumentar exposição","Increase exposure"),tecla:"+",codigo:187})
+        itens.push(ItemMenu {nome:traduz(en,"Reduzir exposição","Decrease exposure"),tecla:"−",codigo:189})
+        itens.push(ItemMenu {nome:traduz(en,"Zerar exposição","Reset exposure"),codigo:MENU_EXPOSICAO_ZERO,habilitado:s.stops!=0.0})
+    } else if pagina==MENU_COMPARAR {
+        itens.push(ItemMenu {nome:if d.tem_b {traduz(en,"Trocar fonte B…","Replace source B…")} else {traduz(en,"Abrir fonte B…","Open source B…")},codigo:MENU_ABRIR_B})
+        if d.tem_b || fs.ativo>0 {
+            let nomes:Vec<str>=[traduz(en,"Só A","A only"),traduz(en,"Cortina","Wipe"),traduz(en,"Só B","B only"),traduz(en,"Diferença","Difference"),traduz(en,"Lado a lado","Side by side")]
+            let modo=if fs.ativo>0 {match fs.modo {1=>1,2=>4,3=>3,4=>2,_=>0}} else {d.modo_b}
+            for i in 0..nomes.len() {itens.push(ItemMenu {nome:nomes[i].clone(),codigo:MENU_B_0+i,ativo:modo==i})}
+        }
+        if d.tem_b {itens.push(ItemMenu {nome:traduz(en,"Fechar fonte B","Close source B"),codigo:MENU_FECHAR_B})}
+        itens.push(ItemMenu {nome:traduz(en,"Alternar versão","Toggle version"),tecla:"V",codigo:86,habilitado:d.comparavel})
+        itens.push(ItemMenu {nome:traduz(en,"Diferença da versão anterior","Diff against previous version"),tecla:"Shift+V",codigo:MENU_SHIFT+86,habilitado:d.comparavel})
+        itens.push(ItemMenu {nome:menu_pagina(MENU_FS,en),pagina:MENU_FS,tecla:"›"})
+    } else if pagina==MENU_FS {
+        for i in 0..4 {
+            let tem=!fs.slots[i].pixels.is_empty()
+            let indice=i+1
+            itens.push(ItemMenu {nome:if tem {traduz(en,"Mostrar FS$indice","Show FS$indice")} else {traduz(en,"FS$indice vazio","FS$indice empty")},
+                tecla:"Alt+$indice",codigo:MENU_ALT+49+i,habilitado:tem,ativo:fs.ativo==indice})
+            itens.push(ItemMenu {nome:traduz(en,"Guardar no FS$indice","Save to FS$indice"),tecla:"Ctrl+$indice",codigo:MENU_CTRL+49+i,habilitado:d.tem_quadro})
+        }
+        if fs_tem_quadros(fs) {
+            itens.push(ItemMenu {nome:traduz(en,"Limpar Frame Store","Clear Frame Store"),codigo:MENU_FS_LIMPAR})
+        }
+    } else if pagina==MENU_PACOTE {
+        itens.push(ItemMenu {nome:traduz(en,"Pacote geral","General package"),tecla:"Ctrl+Shift+A",codigo:MENU_PRESET})
+        itens.push(ItemMenu {nome:traduz(en,"Corrigir borda / recorte","Fix edge / matte"),codigo:MENU_PRESET+1})
+        itens.push(ItemMenu {nome:traduz(en,"Refazer região marcada","Redo marked region"),codigo:MENU_PRESET+2})
+        itens.push(ItemMenu {nome:traduz(en,"Checar flicker / fervura","Check flicker / boiling"),codigo:MENU_PRESET+3})
+        itens.push(ItemMenu {nome:traduz(en,"Aprovar no board","Approve on board"),tecla:"Shift+A",codigo:MENU_SHIFT+65})
+        itens.push(ItemMenu {nome:traduz(en,"Reprovar no board","Reject on board"),tecla:"Shift+X",codigo:MENU_SHIFT+88})
+    } else if pagina==MENU_TOCAR {
+        itens.push(ItemMenu {nome:if s.tocando {traduz(en,"Pausar","Pause")} else {traduz(en,"Tocar","Play")},tecla:traduz(en,"Espaço","Space"),codigo:32,habilitado:s.total>1})
+        itens.push(ItemMenu {nome:if s.mudo {traduz(en,"Ativar som","Unmute")} else {traduz(en,"Silenciar","Mute")},tecla:"M",codigo:77})
+        itens.push(ItemMenu {nome:traduz(en,"Marcar entrada","Mark in"),tecla:"I",codigo:73})
+        itens.push(ItemMenu {nome:traduz(en,"Marcar saída","Mark out"),tecla:"O",codigo:79})
+        itens.push(ItemMenu {nome:traduz(en,"Ir à entrada","Go to in"),tecla:"Home",codigo:36})
+        itens.push(ItemMenu {nome:traduz(en,"Ir à saída","Go to out"),tecla:"End",codigo:35})
+        itens.push(ItemMenu {nome:traduz(en,"Reduzir velocidade","Slower"),tecla:"[",codigo:219,habilitado:s.marcha>= -1})
+        itens.push(ItemMenu {nome:traduz(en,"Aumentar velocidade","Faster"),tecla:"]",codigo:221,habilitado:s.marcha<2})
+        if (d.extras&MENU_LEGENDA)!=0 {itens.push(ItemMenu {nome:traduz(en,"Alternar legendas","Toggle subtitles"),tecla:"Y",codigo:89})}
+        if (d.extras&MENU_PASTA)!=0 {
+            itens.push(ItemMenu {nome:traduz(en,"Vídeo anterior na pasta","Previous video in folder"),tecla:"Shift+PgUp",codigo:MENU_SHIFT+33})
+            itens.push(ItemMenu {nome:traduz(en,"Próximo vídeo na pasta","Next video in folder"),tecla:"Shift+PgDn",codigo:MENU_SHIFT+34})
+        }
+    } else if pagina==MENU_AUDIO {
+        for i in 0..faixas.audios.len() {
+            itens.push(ItemMenu {nome:menu_faixa(faixas.audios[i],en),codigo:MENU_AUDIO_0+i,ativo:faixas.audio==i})
+        }
+    } else if pagina==MENU_SUB {
+        itens.push(ItemMenu {nome:traduz(en,"Desligadas","Off"),codigo:MENU_SUB_OFF,ativo:faixas.legenda is .None})
+        for i in 0..faixas.legendas.len() {
+            itens.push(ItemMenu {nome:menu_faixa(faixas.legendas[i],en),codigo:MENU_SUB_0+i,ativo:faixas.legenda==.Some(i)})
+        }
+    } else if pagina==MENU_REVISAO {
+        let mudancas=if d.tem_b {traduz(en,"Mudanças contra B","Changes vs B")} else {traduz(en,"Mudanças da versão anterior","Changes vs previous version")}
+        itens.push(ItemMenu {nome:mudancas,tecla:"F4",codigo:115})
+        itens.push(ItemMenu {nome:traduz(en,"Alertas de QC","QC alerts"),tecla:"F5",codigo:116})
+        itens.push(ItemMenu {nome:traduz(en,"Só alertas graves","Critical only"),tecla:"Shift+F5",codigo:MENU_SHIFT+116})
+        itens.push(ItemMenu {nome:traduz(en,"Folha dos trechos","Range sheet"),tecla:"F6",codigo:117})
+        itens.push(ItemMenu {nome:traduz(en,"Próximo trecho","Next range"),tecla:"J",codigo:74})
+        itens.push(ItemMenu {nome:traduz(en,"Trecho anterior","Previous range"),tecla:"Shift+J",codigo:MENU_SHIFT+74})
+        if d.rev_ativa {itens.push(ItemMenu {nome:traduz(en,"Encerrar revisão","End review"),tecla:"Esc",codigo:27})}
+        itens.push(ItemMenu {nome:traduz(en,"Checklist de QC","QC checklist"),tecla:"0",codigo:48,ativo:s.checklist.aberto})
+    } else if pagina==MENU_DESEMPENHO {
+        itens.push(ItemMenu {nome:traduz(en,"Modo leve","Light mode"),tecla:"F2",codigo:113,ativo:s.leve})
+        itens.push(ItemMenu {nome:traduz(en,"Monitor","Statistics"),tecla:"F3",codigo:114,ativo:s.monitor})
+        if d.video {
+            itens.push(ItemMenu {nome:traduz(en,"Proxy ½ res","Half-res proxy"),codigo:MENU_PROXY,ativo:s.proxy})
+            itens.push(ItemMenu {nome:traduz(en,"Decodificação automática","Automatic decoding"),codigo:MENU_DEC_AUTO,ativo:s.decodificador=="auto"})
+            itens.push(ItemMenu {nome:traduz(en,"Decodificação por CPU","CPU decoding"),codigo:MENU_DEC_CPU,ativo:s.decodificador=="cpu"})
+            itens.push(ItemMenu {nome:traduz(en,"Decodificação por GPU (D3D11VA)","GPU decoding (D3D11VA)"),codigo:MENU_DEC_GPU,ativo:s.decodificador=="gpu"})
+        }
+        itens.push(ItemMenu {nome:traduz(en,"QC automático","Auto QC"),codigo:MENU_QC_AUTO,ativo:s.qc_ativo && !s.leve && !s.proxy})
+    } else if pagina==MENU_QUADRO {
+        itens.push(ItemMenu {nome:traduz(en,"Copiar quadro atual","Copy current frame"),tecla:"Ctrl+C",codigo:MENU_CTRL+67,habilitado:d.tem_quadro})
+        itens.push(ItemMenu {nome:traduz(en,"Copiar valor do pixel","Copy pixel value"),codigo:MENU_COPIAR_PIXEL,habilitado:d.tem_pixel})
+        itens.push(ItemMenu {nome:traduz(en,"Abrir pasta no RustyFiles","Open folder in RustyFiles"),codigo:MENU_REVELAR})
+        itens.push(ItemMenu {nome:traduz(en,"Copiar caminho do arquivo","Copy file path"),codigo:MENU_COPIAR_CAMINHO})
+        itens.push(ItemMenu {nome:traduz(en,"Salvar quadro como PNG…","Save frame as PNG…"),tecla:"Ctrl+Shift+S",codigo:MENU_CTRL+MENU_SHIFT+83,habilitado:d.tem_quadro})
+    } else if pagina==MENU_SESSAO {
+        itens.push(ItemMenu {nome:traduz(en,"Abrir sessão…","Open session…"),codigo:MENU_ABRIR_SESSAO})
+        itens.push(ItemMenu {nome:traduz(en,"Salvar sessão","Save session"),tecla:"Ctrl+S",codigo:MENU_CTRL+83,habilitado:d.tem_midia && !cena})
+        itens.push(ItemMenu {nome:traduz(en,"Alternar marcador","Toggle marker"),tecla:"Ctrl+M",codigo:MENU_CTRL+77,habilitado:d.tem_midia && !cena})
+        itens.push(ItemMenu {nome:traduz(en,"Caneta no quadro","Draw on frame"),tecla:"D",codigo:68,habilitado:d.tem_midia && !cena})
+        itens.push(ItemMenu {nome:traduz(en,"Caneta no trecho","Draw over range"),tecla:"Shift+D",codigo:MENU_SHIFT+68,habilitado:d.tem_midia && !cena})
+        itens.push(ItemMenu {nome:traduz(en,"Exportar notas e quadros anotados","Export notes & annotated frames"),
+            codigo:MENU_EXPORTAR_REVISAO,habilitado:d.tem_midia && !d.revisao && !cena})
+    }
+    move itens
+}
+
+priv fn menu_visiveis(a:RetVisor,n:i32)->i32 {
+    std.num.min(n,std.num.max(0,(a.h-MENU_TOPO-MENU_RODAPE-12)/MENU_LINHA))
+}
+
+priv fn menu_caixa(m:ContextoMenu,a:RetVisor,n:i32)->RetVisor {
+    let largura=std.num.min(322,std.num.max(0,a.w-12))
+    let altura=MENU_TOPO+MENU_LINHA*menu_visiveis(a,n)+MENU_RODAPE
+    RetVisor {
+        x:std.num.max(a.x+6,std.num.min(m.x,a.x+a.w-largura-6)),
+        y:std.num.max(a.y+6,std.num.min(m.y,a.y+a.h-altura-6)),
+        w:largura,h:altura,
+    }
+}
+
+priv fn menu_topo(m:ContextoMenu,n:i32,v:i32)->i32 {
+    std.num.min(std.num.max(0,m.topo),std.num.max(0,n-v))
+}
+
+priv fn menu_voltar(mut m:ContextoMenu) {
+    if m.pagina==MENU_FS {m.pagina=MENU_COMPARAR;m.foco=0}
+    else if m.pagina==MENU_CONFIRMAR_FFMPEG || m.pagina==MENU_CONFIRMAR_OCIO {
+        m.foco=if m.pagina==MENU_CONFIRMAR_FFMPEG {0} else {1}
+        m.pagina=MENU_DOWNLOAD
+    }
+    else if m.pagina>=MENU_OCIO_CONFIG && m.pagina<=MENU_OCIO_LOOK {m.pagina=MENU_COR;m.foco=0}
+    else if m.pagina!=0 {m.pagina=0;m.foco=m.anterior}
+    else {m.aberto=false}
+    m.topo=0
+}
+
+priv fn menu_ativar(mut m:ContextoMenu,i:i32,itens:Vec<ItemMenu>)->u64 {
+    if i<0 || i>=itens.len().to_i32() {return 0}
+    let item=itens[i.to_u64()]
+    if !item.habilitado {return 0}
+    if item.pagina!=0 {
+        if m.pagina==0 {m.anterior=i}
+        m.pagina=item.pagina
+        m.topo=0
+        m.foco=0
+        return 0
+    }
+    m.aberto=false
+    item.codigo
+}
+
+test "download menu requires explicit confirmation for both tools" {
+    let s=novo()
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:false,modo_b:0,
+        revisao:false,tem_quadro:false,tem_pixel:false,tem_midia:false,extras:0}
+    let area=RetVisor {x:0,y:0,w:800,h:480}
+    let inicio=menu_itens(0,s,d,[],fs_novo(),FaixasPlayer {})
+    assert inicio[2].pagina==MENU_DOWNLOAD
+    for i in 0..2 {
+        let m=ContextoMenu {aberto:true}
+        assert menu_ativar(mut m,2,inicio)==0 && m.pagina==MENU_DOWNLOAD
+        let itens=menu_itens(m.pagina,s,d,[],fs_novo(),FaixasPlayer {})
+        assert menu_ativar(mut m,i.to_i32(),itens)==0 && m.foco==0
+        let confirmar=menu_itens(m.pagina,s,d,[],fs_novo(),FaixasPlayer {})
+        assert menu_tecla(mut m,confirmar,area,13)==MENU_CANCELAR_DOWNLOAD
+        assert download_peca(MENU_CANCELAR_DOWNLOAD).is_empty()
+        m.aberto=true
+        m.foco=1
+        assert download_peca(menu_tecla(mut m,confirmar,area,13))==if i==0 {"ffmpeg"} else {"ocio"}
+    }
+}
+
+priv fn menu_tecla(mut m:ContextoMenu,itens:Vec<ItemMenu>,area:RetVisor,k:u64)->u64 {
+    let n=itens.len().to_i32()
+    if k==27 || k==37 {menu_voltar(mut m);return 0}
+    if (k==13 || k==39) && m.foco<0 && n>0 {m.foco=0;return 0}
+    if k==13 || (k==39 && m.foco>=0 && m.foco<n && itens[m.foco.to_u64()].pagina!=0) {
+        return menu_ativar(mut m,m.foco,itens)
+    }
+    if n==0 || (k!=38 && k!=40 && k!=36 && k!=35 && k!=33 && k!=34) {return 0}
+    let v=std.num.max(1,menu_visiveis(area,n))
+    let i=match k {
+        36=>0,35=>n-1,33=>std.num.max(0,m.foco-v),34=>std.num.min(n-1,m.foco+v),
+        38=>if m.foco<=0 {n-1} else {m.foco-1},
+        _=>if m.foco>=n-1 {0} else {m.foco+1},
+    }
+    m.foco=i
+    if i<m.topo {m.topo=i}
+    if i>=m.topo+v {m.topo=i-v+1}
+    0
+}
+
+priv fn menu_mouse(mut m:ContextoMenu,itens:Vec<ItemMenu>,a:RetVisor,id:u64,x:i32,y:i32,delta:i32)->u64 {
+    let n=itens.len().to_i32()
+    let v=menu_visiveis(a,n)
+    let r=menu_caixa(m,a,n)
+    let dentro=visor_dentro(r,x,y)
+    if id==675 {m.foco=-1;return 0}
+    if !dentro {
+        if id==513 {m.aberto=false}
+        if id==512 {m.foco=-1}
+        return 0
+    }
+    let topo=menu_topo(m,n,v)
+    if id==522 && delta!=0 {
+        m.topo=std.num.max(0,std.num.min(n-v,topo-(delta/120)*3))
+        m.foco=-1
+        return 0
+    }
+    let yy=y-r.y-MENU_TOPO
+    if id==513 && yy<0 && m.pagina!=0 {menu_voltar(mut m);return 0}
+    let i=if yy>=0 && yy<v*MENU_LINHA {topo+yy/MENU_LINHA} else {-1}
+    if id==512 {m.foco=i}
+    if id==513 {return menu_ativar(mut m,i,itens)}
+    0
+}
+
+priv fn menu_pintar(dc:u64,m:ContextoMenu,a:RetVisor,itens:Vec<ItemMenu>,en:bool) needs {BarraWin} {
+    let n=itens.len().to_i32()
+    let r=menu_caixa(m,a,n)
+    if r.w<110 || r.h>a.h {return}
+    let v=menu_visiveis(a,n)
+    let topo=menu_topo(m,n,v)
+    let guardado=BarraWin.salvar(dc)
+    let fonte=barra_fonte("Segoe UI",13)
+    let mono=barra_fonte("Consolas",12)
+    BarraWin.fundo(dc,1)
+    if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+    barra_ret(dc,BARRA_MOLDURA,r.x,r.y,r.w,r.h)
+    visor_contorno(dc,r,BARRA_ATIVO)
+    let titulo=menu_pagina(m.pagina,en)
+    barra_texto(dc,if m.pagina==0 {titulo} else {"‹   $titulo"},BARRA_FORTE,r.x+12,r.y,r.w-24,MENU_TOPO,0)
+    barra_ret(dc,BARRA_LINHA,r.x+8,r.y+MENU_TOPO-1,r.w-16,1)
+    for i in 0..v {
+        let indice=topo+i
+        let item=itens[indice.to_u64()]
+        let y=r.y+MENU_TOPO+i*MENU_LINHA
+        if m.foco==indice {
+            barra_ret(dc,BARRA_ATIVO,r.x+4,y,r.w-8,MENU_LINHA)
+            barra_ret(dc,BARRA_FRACO,r.x+4,y+3,2,MENU_LINHA-6)
+        }
+        if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+        if item.ativo {barra_texto(dc,"✓",BARRA_AMBAR,r.x+10,y,18,MENU_LINHA,0)}
+        let cor=if !item.habilitado {BARRA_FRACO} else if item.ativo {BARRA_AMBAR} else {BARRA_FORTE}
+        let atal=if item.tecla.is_empty() {12} else if item.pagina!=0 {24} else {106}
+        barra_texto(dc,item.nome,cor,r.x+32,y,r.w-32-atal,MENU_LINHA,0)
+        if !item.tecla.is_empty() {
+            if mono!=0 && item.pagina==0 {BarraWin.selecionar(dc,mono)}
+            barra_texto(dc,item.tecla,if item.habilitado && m.foco==indice {BARRA_TEXTO} else {BARRA_FRACO},r.x+32,y,r.w-44,MENU_LINHA,2)
+        }
+    }
+    let baixo=r.y+MENU_TOPO+v*MENU_LINHA
+    barra_ret(dc,BARRA_LINHA,r.x+8,baixo,r.w-16,1)
+    if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+    let ultimo=topo+v
+    let primeiro=topo+1
+    let rodape=if n>v {traduz(en,"$primeiro–$ultimo de $n    ·    Role para ver mais","$primeiro–$ultimo of $n    ·    Scroll for more")} else if m.pagina!=0 {traduz(en,"Esc volta","Esc to go back")} else {traduz(en,"Esc fecha","Esc to close")}
+    barra_texto(dc,rodape,BARRA_FRACO,r.x+12,baixo,r.w-24,MENU_RODAPE,0)
+    BarraWin.restaurar(dc,guardado)
+    if fonte!=0 {BarraWin.apagar(fonte)}
+    if mono!=0 {let _=BarraWin.apagar(mono)}
+}
+
+priv extern service MenuWin {
+    fn abrir_pasta(j:u64,op:u64,@ptr programa:[u16],@ptr argumentos:[u16],cwd:u64,mostrar:i32)->i64 = "ShellExecuteW";
+    fn dialogo(mut dados:QuadroSalvarWin)->i32 = "GetOpenFileNameW";
+}
+
+priv fn menu_abrir(j:u64,apenas_sessao:bool,en:bool)->str needs {QuadroWin,MenuWin} {
+    let arquivo=quadro_wide_fixo([],32768)
+    if arquivo==0 {return ""}
+    defer QuadroWin.liberar(arquivo)
+    let filtro=std.sys.utf8_to_utf16_nul(if apenas_sessao {traduz(en,"Sessão Pulse\0*.pulse.json;*.rolo.json\0","Pulse session\0*.pulse.json;*.rolo.json\0")} else {traduz(en,"Todos os arquivos\0*.*\0","All files\0*.*\0")})
+    let filtros=quadro_wide_fixo(filtro,filtro.len())
+    if filtros==0 {return ""}
+    defer QuadroWin.liberar(filtros)
+    let dados=QuadroSalvarWin {janela:j,arquivo,filtro:filtros,limite_arquivo:32768,extensao:0,flags:0x0008180c}
+    if MenuWin.dialogo(mut dados)==0 {return ""}
+    let caminho=Vec.filled<u16>(32768,0)
+    QuadroWin.ler_wide(mut caminho,arquivo,65536)
+    let fim:u64=0
+    while fim<caminho.len() && caminho[fim]!=0 {fim+=1}
+    std.sys.utf16_slice_to_utf8(caminho[0..fim]) ?? ""
+}
+
+priv fn menu_copiar_texto(j:u64,texto:str)->bool needs {QuadroWin} {
+    let unidades=std.sys.utf8_to_utf16_nul(texto)
+    let memoria=QuadroWin.alocar(2,unidades.len()*2)
+    if memoria==0 {return false}
+    let ptr=QuadroWin.travar(memoria)
+    if ptr==0 {QuadroWin.liberar(memoria);return false}
+    QuadroWin.copiar_wide(ptr,unidades,unidades.len()*2)
+    QuadroWin.destravar(memoria)
+    let copiou=false
+    if QuadroWin.abrir(j)!=0 {
+        if QuadroWin.limpar()!=0 {copiou=QuadroWin.dados(13,memoria)!=0}
+        QuadroWin.fechar()
+    }
+    if !copiou {QuadroWin.liberar(memoria)}
+    copiou
+}
+
+test "Menu ancora na área e permite alcançar a última camada" {
+    let a=RetVisor {x:0,y:34,w:700,h:400}
+    let m=ContextoMenu {aberto:true,x:699,y:430,pagina:MENU_CAMADA}
+    let itens:Vec<ItemMenu>=[]
+    for i in 0..64 {itens.push(ItemMenu {nome:"Camada $i",codigo:MENU_CAMADA_0+i})}
+    let r=menu_caixa(m,a,itens.len().to_i32())
+    assert r.x+r.w<=a.x+a.w && r.y+r.h<=a.y+a.h
+    assert menu_tecla(mut m,itens,a,35)==0
+    assert m.foco==63 && m.topo>0
+    assert menu_tecla(mut m,itens,a,13)==MENU_CAMADA_0+63 && !m.aberto
+}
+
+test "Menu mantém item desabilitado e fecha em dois níveis" {
+    let a=RetVisor {x:0,y:34,w:700,h:400}
+    let m=ContextoMenu {aberto:true,pagina:MENU_SESSAO,foco:0,anterior:2}
+    let itens:Vec<ItemMenu>=[ItemMenu {nome:"Salvar sessão",codigo:MENU_CTRL+83,habilitado:false}]
+    assert menu_tecla(mut m,itens,a,13)==0 && m.aberto
+    assert menu_tecla(mut m,itens,a,27)==0 && m.pagina==0 && m.foco==2
+    assert menu_tecla(mut m,itens,a,27)==0 && !m.aberto
+}
+
+
+priv struct SobreVisor {
+    menu:ContextoMenu=ContextoMenu {}, extras:u64=0, itens:Vec<ItemMenu>=[],
+}
+
+priv fn menu_dados(s:Estado,m:ExrInfo,camada:u64,exr:bool,revisao:bool,total_b:u64,recebido:u64,arquivo:str,menu:ContextoMenu,extras:u64,inf:VideoInfo,rev_ativa:bool,ocio_off:bool)->DadosMenu {
+    DadosMenu {camada,exr,ocio:m.cor=="OCIO",comparavel:!versao_caminho(arquivo).is_empty(),
+        tem_b:total_b>0,modo_b:s.modo,revisao,tem_quadro:recebido!=std.u64.MAX,
+        tem_pixel:!menu.pixel.is_empty(),tem_midia:s.total>0,extras,
+        video:!exr && !inf.imagem && (extras&MENU_CAMERA)==0 && (extras&MENU_PASTA)!=0 && inf.w>0,
+        hdr:inf.curva!=0,rev_ativa,ocio_off}
+}
+
+priv fn menu_pixel(r:RetVisor,iw:i32,ih:i32,pixels:[u8],x:i32,y:i32)->str {
+    if visor_pixel(r,iw,ih,pixels,x,y) is .Some(p) {
+        return "x ${p.x}  y ${p.y}   r ${visor_3(p.r)}  g ${visor_3(p.g)}  b ${visor_3(p.b)}  a ${visor_3(p.a)}"
+    }
+    ""
+}
+
+
+priv fn menu_molde(m:ContextoMenu)->ContextoMenu {
+    ContextoMenu {aberto:m.aberto,pagina:m.pagina,x:m.x,y:m.y,foco:m.foco,topo:m.topo}
+}
+
+
+
+
+test "Visor Alembic apresenta câmera e protege os comandos de imagem" {
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:false,modo_b:0,
+        revisao:false,tem_quadro:false,tem_pixel:false,tem_midia:true,extras:MENU_CAMERA}
+    let itens=menu_itens(0,novo(),d,[],fs_novo(),FaixasPlayer {})
+    assert itens.len()==7
+    assert itens[4].pagina==MENU_DOWNLOAD
+    assert itens[5].pagina==MENU_IDIOMA
+    assert itens[1].pagina==MENU_TOCAR
+    assert itens[2].pagina==MENU_SESSAO
+    assert itens[3].codigo==67
+    let sessao=menu_itens(MENU_SESSAO,novo(),d,[],fs_novo(),FaixasPlayer {})
+    assert sessao[0].habilitado && !sessao[1].habilitado && !sessao[2].habilitado
+}
+
+test "O menu de idioma marca a escolha e mantém ações por teclado" {
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:false,modo_b:0,
+        revisao:false,tem_quadro:false,tem_pixel:false,tem_midia:false,extras:0}
+    let a=RetVisor {x:0,y:34,w:700,h:400}
+    let m=ContextoMenu {aberto:true}
+    let s=novo()
+    let pt=menu_itens(0,s,d,[],fs_novo(),FaixasPlayer {})
+    assert pt[3].nome=="Idioma / Language"
+    assert menu_tecla(mut m,pt,a,35)==0
+    assert menu_tecla(mut m,pt,a,38)==0
+    assert menu_tecla(mut m,pt,a,13)==0 && m.pagina==MENU_IDIOMA
+    let idiomas=menu_itens(m.pagina,s,d,[],fs_novo(),FaixasPlayer {})
+    assert idiomas[0].ativo && !idiomas[1].ativo
+    assert menu_tecla(mut m,idiomas,a,40)==0
+    assert menu_tecla(mut m,idiomas,a,13)==MENU_IDIOMA_EN
+    s.idioma_en=true
+    let en=menu_itens(0,s,d,[],fs_novo(),FaixasPlayer {})
+    assert en[0].nome=="Open media…" && en[3].nome=="Language / Idioma"
+    let ingles=menu_itens(MENU_IDIOMA,s,d,[],fs_novo(),FaixasPlayer {})
+    assert !ingles[0].ativo && ingles[1].ativo
+}
+
+test "Menu de faixas mostra seleção e traduz rótulos gerados" {
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:false,modo_b:0,
+        revisao:false,tem_quadro:true,tem_pixel:false,tem_midia:true,extras:0,video:true}
+    let s=novo()
+    s.idioma_en=true
+    let f=FaixasPlayer {audios:["Áudio 1 (por)","Áudio 2 (eng)"],audio:1,
+        legendas:["Externa: filme.srt","Legenda 1 (eng)"],legenda:.Some(0)}
+    let sons=menu_itens(MENU_AUDIO,s,d,[],fs_novo(),f)
+    assert sons[0].nome=="Audio 1 (por)" && !sons[0].ativo
+    assert sons[1].codigo==MENU_AUDIO_0+1 && sons[1].ativo
+    let subs=menu_itens(MENU_SUB,s,d,[],fs_novo(),f)
+    assert subs[0].nome=="Off" && !subs[0].ativo
+    assert subs[1].nome=="External: filme.srt" && subs[1].ativo && subs[1].codigo==MENU_SUB_0
+    assert subs[2].nome=="Subtitle 1 (eng)" && subs[2].codigo==MENU_SUB_0+1
+}
+
+test "Menu de revisão usa os atalhos existentes e deixa ativa a opção de checklist" {
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:true,modo_b:0,
+        revisao:false,tem_quadro:true,tem_pixel:false,tem_midia:true,extras:0,rev_ativa:true}
+    let s=novo()
+    s.checklist.aberto=true
+    let itens=menu_itens(MENU_REVISAO,s,d,[],fs_novo(),FaixasPlayer {})
+    let a=RetVisor {x:0,y:34,w:800,h:530}
+    let m=ContextoMenu {aberto:true,pagina:MENU_REVISAO,foco:2}
+    let codigo=menu_tecla(mut m,itens,a,13)
+    assert revisao_tecla(codigo&255,(codigo&MENU_SHIFT)!=0)=="graves" && !m.aberto
+    assert itens[0].nome=="Mudanças contra B"
+    assert itens[6].codigo==27 && itens[7].codigo==48 && itens[7].ativo
+}
+
+test "Menu de desempenho mantém coerência entre modo leve, proxy e QC automático" {
+    let s=novo()
+    s.leve=true
+    assert menu_desempenho(mut s,MENU_PROXY) && s.proxy && !s.leve
+    assert menu_desempenho(mut s,MENU_QC_AUTO) && s.qc_ativo && !s.proxy && !s.leve
+    assert menu_desempenho(mut s,MENU_QC_AUTO) && !s.qc_ativo
+    assert menu_desempenho(mut s,MENU_DEC_CPU) && s.decodificador=="cpu"
+    assert menu_desempenho(mut s,MENU_DEC_GPU) && s.decodificador=="gpu"
+    assert !menu_desempenho(mut s,MENU_IDIOMA_EN)
+}
+
+
+test "Ações de sessão e Frame Store entregam códigos próprios pelo menu" {
+    let d=DadosMenu {camada:0,exr:false,ocio:false,comparavel:false,tem_b:false,modo_b:0,
+        revisao:false,tem_quadro:true,tem_pixel:false,tem_midia:true,extras:0}
+    let area=RetVisor {x:0,y:34,w:800,h:530}
+    let s=novo()
+    let fs=fs_novo()
+    let faixa=FaixasPlayer {}
+    let itens=menu_itens(MENU_SESSAO,s,d,[],fs,faixa)
+    let m=ContextoMenu {aberto:true,pagina:MENU_SESSAO,foco:(itens.len()-1).to_i32()}
+    assert itens[itens.len()-1].nome=="Exportar notas e quadros anotados"
+    assert menu_tecla(mut m,itens,area,13)==MENU_EXPORTAR_REVISAO
+    d.extras=MENU_CAMERA
+    let abc=menu_itens(MENU_SESSAO,s,d,[],fs,faixa)
+    assert !abc[abc.len()-1].habilitado
+    let vazios=menu_itens(MENU_FS,s,d,[],fs,faixa)
+    assert fs_salvar(mut fs,1,[1,2,3,255],"teste",1,1,1)
+    s.idioma_en=true
+    let cheios=menu_itens(MENU_FS,s,d,[],fs,faixa)
+    assert cheios.len()==vazios.len()+1
+    let k=cheios.len()-1
+    assert cheios[k].nome=="Clear Frame Store"
+    m=ContextoMenu {aberto:true,pagina:MENU_FS,foco:k.to_i32()}
+    assert menu_tecla(mut m,cheios,area,13)==MENU_FS_LIMPAR
+}
+
+priv fn menu_pasta_arquivo(arquivo:str)->str {
+    std.path.parent_in(.Windows,arquivo) ?? ""
+}
+
+priv fn menu_revelar(j:u64,arquivo:str)->bool needs {MenuWin,std.sys.Env,std.sys.Fs} {
+    let local=std.os.env("LOCALAPPDATA") ?? return false
+    let programa=std.path.join_in(.Windows,local,"rustyfiles\\current\\rustyfiles.exe")
+    let pasta=menu_pasta_arquivo(arquivo)
+    if pasta.is_empty() || pasta.contains("\"") || !(std.sys.Fs.exists(programa) ?? false) {return false}
+    let arg=if pasta.ends_with("\\") {"\"$pasta\\\""} else {"\"$pasta\""}
+    MenuWin.abrir_pasta(j,0,std.sys.utf8_to_utf16_nul(programa),std.sys.utf8_to_utf16_nul(arg),0,1)>32
+}
+
+test "Revelar usa a pasta da mídia com espaços e Unicode" {
+    assert menu_pasta_arquivo("G:\\revisão do dia\\plano.exr")=="G:\\revisão do dia"
+}

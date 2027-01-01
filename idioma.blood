@@ -1,0 +1,15 @@
+namespace motor
+
+priv fn traduz(en:bool,pt:str,ingles:str)->str {
+    if en {ingles.clone()} else {pt.clone()}
+}
+
+priv fn idioma_ingles(codigo:str)->bool {
+    let id=std.text.ascii_lower_str(codigo.trim())
+    id=="en" || id=="en-us"
+}
+
+test "Idioma aceita en-US e usa português para códigos desconhecidos" {
+    assert idioma_ingles("en") && idioma_ingles(" EN-US ")
+    assert !idioma_ingles("pt-BR") && !idioma_ingles("fr") && !idioma_ingles("")
+}

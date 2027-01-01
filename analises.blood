@@ -1,0 +1,383 @@
+namespace motor
+
+@derive(Copy)
+pub struct AnaliseCaixa {
+    pub x:f32=0.0, pub y:f32=0.0, pub w:f32=0.0, pub h:f32=0.0,
+}
+
+@derive(Copy)
+pub struct AnaliseGrao { pub luma:f32=0.0, pub croma:f32=0.0 }
+pub struct AnaliseGrade { pub w:u64=0, pub h:u64=0, pub luma:Vec<u16>=[], pub alfa:Vec<u16>=[] }
+pub struct AnaliseFervura {
+    pub fervura:f32=0.0, pub morph:f32=0.0, pub dx:i32=0, pub dy:i32=0,
+    pub mapa:Vec<f32>=[],
+}
+@derive(Copy)
+pub struct AnaliseContra {
+    pub dx:f32=0.0, pub dy:f32=0.0, pub r:f32=0.0, pub g:f32=0.0, pub b:f32=0.0, pub forma:f32=0.0,
+}
+
+// All entry points accept tightly packed, top-down BGRA8 in display encoding.
+priv fn analise_bgra(p:[u8],w:i32,h:i32)->bool {
+    w > 0 && h > 0 && p.len()/4 == w.to_u64()*h.to_u64() && p.len()%4 == 0
+}
+
+priv fn analise_luma(p:[u8],i:u64)->f32 {
+    0.2126*(p[i+2].to_f32()/255.0) + 0.7152*(p[i+1].to_f32()/255.0) + 0.0722*(p[i].to_f32()/255.0)
+}
+
+priv fn analise_fracao(v:f32,limite:f32)->f32 {
+    if std.f32.is_nan(v) || v < 0.0 {0.0} else if v > limite {limite} else {v}
+}
+
+priv fn analise_ordem_f32(a:f32,b:f32)->std.Ordering {
+    if a < b {.Less} else if a > b {.Greater} else {.Equal}
+}
+
+// Metrics are finite. For even samples use the upper median, as in Rolo.
+pub fn analise_mediana(v:[f32])->f32 {
+    if v.len()==0 {return 0.0}
+    let copia:Vec<f32>=[]
+    for x in v {copia.push(x)}
+    copia.sort_by {a,b=>analise_ordem_f32(a,b)}
+    copia[copia.len()/2]
+}
+
+priv fn analise_sigma(plano:[f32],w:u64,h:u64)->f32 {
+    let residuo:Vec<f32>=Vec.filled((w-2)*(h-2),0.0)
+    qc_residuo(plano,w,h,mut residuo)
+    residuo.sort_by {a,b=>analise_ordem_f32(a,b)}
+    let meio=residuo.len()/2
+    let centro=residuo[meio]
+    qc_desvio(mut residuo,centro)
+    residuo.sort_by {a,b=>analise_ordem_f32(a,b)}
+    qc_sigma(residuo[meio])
+}
+
+priv fn analise_recorte_grao(w:u64,h:u64)->(u64,u64,u64,u64) {
+    if w*h<=1000000 {return (0,0,w,h)}
+    let escala=std.f32.sqrt(1000000.0/(w*h).to_f32())
+    let nw=std.num.max(16,(w.to_f32()*escala).to_u64())
+    let nh=std.num.max(16,(h.to_f32()*escala).to_u64())
+    ((w-nw)/2,(h-nh)/2,nw,nh)
+}
+
+// ROI is first clipped in normalized coordinates and then rounded to pixel edges.
+pub fn analise_grao(p:[u8],w:i32,h:i32,x:f32,y:f32,largura:f32,altura:f32)->Option<AnaliseGrao> {
+    if !analise_bgra(p,w,h) {return .None}
+    let fx=analise_fracao(x,1.0)
+    let fy=analise_fracao(y,1.0)
+    let x0=std.f32.round(fx*w.to_f32()).to_u64()
+    let y0=std.f32.round(fy*h.to_f32()).to_u64()
+    let rw=std.f32.round((fx+analise_fracao(largura,1.0-fx))*w.to_f32()).to_u64()-x0
+    let rh=std.f32.round((fy+analise_fracao(altura,1.0-fy))*h.to_f32()).to_u64()-y0
+    if rw<16 || rh<16 {return .None}
+    let (cx,cy,cw,ch)=analise_recorte_grao(rw,rh)
+    x0+=cx
+    y0+=cy
+    rw=cw
+    rh=ch
+    let l:Vec<f32>=[]
+    let cr:Vec<f32>=[]
+    let cb:Vec<f32>=[]
+    for yy in y0..y0+rh {
+        for xx in x0..x0+rw {
+            let i=(yy*w.to_u64()+xx)*4
+            let v=analise_luma(p,i)
+            l.push(v)
+            cr.push(p[i+2].to_f32()/255.0-v)
+            cb.push(p[i].to_f32()/255.0-v)
+        }
+    }
+    let sr=analise_sigma(cr,rw,rh)
+    let sb=analise_sigma(cb,rw,rh)
+    .Some(AnaliseGrao {luma:analise_sigma(l,rw,rh),croma:std.f32.sqrt((sr*sr+sb*sb)/2.0)})
+}
+
+pub fn analise_razao(a:f32,b:f32)->Option<f32> {
+    if b>0.000001 {.Some(a/b)} else {.None}
+}
+
+pub fn analise_razao_fora(razao:Option<f32>)->bool {
+    if razao is .Some(r) {!(r>=0.8 && r<=1.25)} else {true}
+}
+
+priv fn analise_luma8(p:[u8],w:u64,x:u64,y:u64)->i32 {
+    std.f32.round(analise_luma(p,(y*w+x)*4)*255.0).to_i32()
+}
+
+pub fn analise_pedido(a:[u8],aw:i32,ah:i32,b:[u8],bw:i32,bh:i32,caixa:Option<AnaliseCaixa>)->Option<f32> {
+    if !analise_bgra(a,aw,ah) || !analise_bgra(b,bw,bh) {return .None}
+    let wa=aw.to_u64()
+    let wb=bw.to_u64()
+    let ha=ah.to_u64()
+    let hb=bh.to_u64()
+    let gw=std.num.min(960,std.num.min(wa,wb))
+    let gh=std.num.max(1,gw*ha/wa)
+    let limites:Vec<u64>=[0,0,0,0]
+    if caixa is .Some(c) {qc_caixa(c.x,c.y,c.w,c.h,gw,gh,mut limites)}
+    let xa:Vec<u64>=Vec.filled(gw,0)
+    let xb:Vec<u64>=Vec.filled(gw,0)
+    qc_centros(wa,mut xa)
+    qc_centros(wb,mut xb)
+    let mudou:u64=0
+    for y in 0..gh {
+        let ya=(2*y+1)*ha/(2*gh)
+        let yb=(2*y+1)*hb/(2*gh)
+        for x in 0..gw {
+            if y>=limites[2] && y<limites[3] && x>=limites[0] && x<limites[1] {continue}
+            let la=analise_luma8(a,wa,xa[x],ya)
+            let lb=analise_luma8(b,wb,xb[x],yb)
+            if std.i32.abs(la-lb)>2 {mudou+=1}
+        }
+    }
+    .Some(mudou.to_f32()/(gw*gh).to_f32())
+}
+
+pub fn analise_pedido_alerta(fracao:f32)->bool {fracao>0.0005}
+
+// One grid for both metrics: 4×4 samples per cell, 256 columns.
+pub fn analise_grade(p:[u8],w:i32,h:i32)->AnaliseGrade {
+    if !analise_bgra(p,w,h) {return AnaliseGrade {}}
+    let gw:u64=256
+    let gh=std.num.max(1,gw*h.to_u64()/w.to_u64())
+    // Avoid unbounded intermediates on extremely narrow inputs.
+    if gw*gh>1048576 {return AnaliseGrade {}}
+    let xs:Vec<u64>=[]
+    for i in 0..4*gw {xs.push(i*w.to_u64()/(4*gw))}
+    let luma:Vec<u16>=[]
+    let alfa:Vec<u16>=[]
+    let opaco=true
+    for y in 0..gh {
+        for x in 0..gw {
+            let l:f32=0.0
+            let a:f32=0.0
+            for j in 0..4 {
+                let linha=((4*y+j)*h.to_u64()/(4*gh))*w.to_u64()
+                for i in 0..4 {
+                    let k=(linha+xs[4*x+i])*4
+                    l+=analise_luma(p,k)
+                    a+=p[k+3].to_f32()/255.0
+                }
+            }
+            luma.push(std.f32.round(analise_fracao(l/16.0,1.0)*65535.0).to_u16())
+            let valor=std.f32.round(a/16.0*65535.0).to_u16()
+            alfa.push(valor)
+            opaco=opaco && valor==65535
+        }
+    }
+    if opaco {alfa.clear()}
+    AnaliseGrade {w:gw,h:gh,luma:move luma,alfa:move alfa}
+}
+
+priv fn analise_semi(a:u16)->bool {a>=1310 && a<=64225}
+
+pub fn analise_tremor(anterior:[u16],atual:[u16])->Option<f32> {
+    if anterior.len()!=atual.len() || atual.len()==0 {return .None}
+    let total:u64=0
+    let contagem:u64=0
+    for i in 0..atual.len() {
+        let a=anterior[i]
+        let b=atual[i]
+        if analise_semi(a) || analise_semi(b) {
+            total+=std.i32.abs(a.to_i32()-b.to_i32()).to_u64()
+            contagem+=1
+        }
+    }
+    .Some((total.to_f64()/std.num.max(1,contagem).to_f64()/257.0).to_f32())
+}
+
+pub fn analise_matte_salto(tremor:f32,mediana:f32)->bool {tremor>0.5 && tremor>3.0*mediana}
+
+
+priv fn analise_borrar(v:[f32],w:u64,h:u64,horizontal:bool)->Vec<f32> {
+    let saida:Vec<f32>=[]
+    let limite=(if horizontal {w} else {h}).to_i32()-1
+    for y in 0..h {
+        for x in 0..w {
+            let c=(if horizontal {x} else {y}).to_i32()
+            let soma:f32=0.0
+            for k in 0..5 {
+                let j=std.num.min(limite,std.num.max(0,c+k.to_i32()-2)).to_u64()
+                let i=if horizontal {y*w+j} else {j*w+x}
+                soma+=v[i]
+            }
+            saida.push(soma/5.0)
+        }
+    }
+    move saida
+}
+
+priv fn analise_par(w:u64,x:u64,y:u64,dx:i32,dy:i32)->u64 {
+    (y.to_i32()-dy).to_u64()*w+(x.to_i32()-dx).to_u64()
+}
+
+priv fn analise_fervura_custo(a:[f32],b:[f32],w:u64,h:u64,dx:i32,dy:i32)->f32 {
+    let custo:f32=0.0
+    for y in 6..h-6 {
+        let inicio=y*w+6
+        let ref_inicio=analise_par(w,6,y,dx,dy)
+        for x in 0..w-12 {
+            custo+=std.f32.abs(a[inicio+x]-b[ref_inicio+x])
+        }
+    }
+    custo
+}
+
+pub fn analise_fervura(w:u64,h:u64,anterior:[u16],atual:[u16])->Option<AnaliseFervura> {
+    if w<=12 || h<=12 || h>1048576/w || anterior.len()!=w*h || atual.len()!=w*h {return .None}
+    let a:Vec<f32>=[]
+    let b:Vec<f32>=[]
+    for i in 0..atual.len() {
+        a.push(atual[i].to_f32()/257.0)
+        b.push(anterior[i].to_f32()/257.0)
+    }
+    let ha=analise_borrar(a,w,h,true)
+    let hb=analise_borrar(b,w,h,true)
+    let la=analise_borrar(ha,w,h,false)
+    let lb=analise_borrar(hb,w,h,false)
+    let dx:i32=0
+    let dy:i32=0
+    let melhor=analise_fervura_custo(la,lb,w,h,0,0)
+    for yb in 0..9 {
+        let yy=yb.to_i32()-4
+        for xb in 0..9 {
+            let xx=xb.to_i32()-4
+            let valor=analise_fervura_custo(la,lb,w,h,xx,yy)
+            if valor<melhor-0.001 {melhor=valor;dx=xx;dy=yy}
+        }
+    }
+    let n=((w-12)*(h-12)).to_f32()
+    let piscada:f32=0.0
+    for y in 6..h-6 {
+        for x in 6..w-6 {
+            piscada+=la[y*w+x]-lb[analise_par(w,x,y,dx,dy)]
+        }
+    }
+    piscada/=n
+    let mapa:Vec<f32>=Vec.filled(288,0.0)
+    let conta:Vec<u64>=Vec.filled(144,0)
+    let f:f32=0.0
+    let m:f32=0.0
+    for y in 6..h-6 {
+        for x in 6..w-6 {
+            let i=y*w+x
+            let j=analise_par(w,x,y,dx,dy)
+            let detalhe=std.f32.abs((a[i]-la[i])-(b[j]-lb[j]))
+            let forma=std.f32.abs(la[i]-lb[j]-piscada)
+            let r=(y*9/h)*16+x*16/w
+            mapa[2*r]+=detalhe
+            mapa[2*r+1]+=forma
+            conta[r]+=1
+            f+=detalhe
+            m+=forma
+        }
+    }
+    for r in 0..144 {
+        let divisor=std.num.max(conta[r],1).to_f32()
+        mapa[2*r]/=divisor
+        mapa[2*r+1]/=divisor
+    }
+    .Some(AnaliseFervura {fervura:f/n,morph:m/n,dx:dx,dy:dy,mapa:move mapa})
+}
+
+// RGB samples use the aspect of the video and normalized coordinates in each source.
+priv fn analise_contra_grade(p:[u8],w:u64,h:u64,gh:u64)->Vec<f32> {
+    let rgb:Vec<f32>=Vec.filled(128*gh*3,0.0)
+    for y in 0..gh {
+        for x in 0..128 {
+            let saida=(y*128+x)*3
+            for k in 0..9 {
+                let u=(x.to_f32()+(k%3).to_f32()/3.0+1.0/6.0)/128.0
+                let v=(y.to_f32()+(k/3).to_f32()/3.0+1.0/6.0)/gh.to_f32()
+                let xx=std.num.min(w-1,(u*w.to_f32()).to_u64())
+                let yy=std.num.min(h-1,(v*h.to_f32()).to_u64())
+                let i=(yy*w+xx)*4
+                for c in 0..3 {
+                    rgb[saida+c]+=(p[i+2-c].to_f32()/255.0)/9.0
+                }
+            }
+        }
+    }
+    move rgb
+}
+
+priv fn analise_contra_bordas(rgb:[f32],h:u64)->Vec<f32> {
+    let l:Vec<f32>=[]
+    for i in 0..128*h {l.push(0.2126*rgb[i*3]+0.7152*rgb[i*3+1]+0.0722*rgb[i*3+2])}
+    let bordas:Vec<f32>=Vec.filled(h*128,0.0)
+    for y in 1..h-1 {
+        for x in 1..127 {
+            let i=y*128+x
+            bordas[i]=std.f32.abs(l[i+1]-l[i-1])+std.f32.abs(l[i+128]-l[i-128])
+        }
+    }
+    move bordas
+}
+
+priv fn analise_contra_corr(a:[f32],b:[f32],h:i32,dx:i32,dy:i32)->f32 {
+    let n:f32=0.0
+    let sa:f32=0.0
+    let sb:f32=0.0
+    let saa:f32=0.0
+    let sbb:f32=0.0
+    let sab:f32=0.0
+    for y in std.num.max(1,1+dy)..std.num.min(h-1,h-1+dy) {
+        for x in std.num.max(1,1+dx)..std.num.min(127,127+dx) {
+            let p=a[y.to_u64()*128+x.to_u64()]
+            let q=b[(y-dy).to_u64()*128+(x-dx).to_u64()]
+            n+=1.0
+            sa+=p
+            sb+=q
+            saa+=p*p
+            sbb+=q*q
+            sab+=p*q
+        }
+    }
+    if n==0.0 {return 0.0}
+    let ma=sa/n
+    let mb=sb/n
+    let var=(saa/n-ma*ma)*(sbb/n-mb*mb)
+    if var>0.000000000001 {(sab/n-ma*mb)/std.f32.sqrt(var)} else {0.0}
+}
+
+pub fn analise_contra(a:[u8],aw:i32,ah:i32,b:[u8],bw:i32,bh:i32)->Option<AnaliseContra> {
+    if !analise_bgra(a,aw,ah) || !analise_bgra(b,bw,bh) {return .None}
+    let gh=std.num.max(1,128*ah.to_u64()/aw.to_u64())
+    if gh>8192 {return .None}
+    let ga=analise_contra_grade(a,aw.to_u64(),ah.to_u64(),gh)
+    let gb=analise_contra_grade(b,bw.to_u64(),bh.to_u64(),gh)
+    .Some(analise_contra_grades(ga,gb,gh))
+}
+
+priv fn analise_contra_grades(ga:[f32],gb:[f32],gh:u64)->AnaliseContra {
+    let ba=analise_contra_bordas(ga,gh)
+    let bb=analise_contra_bordas(gb,gh)
+    let h=gh.to_i32()
+    let busca=std.num.min(8,h/4)
+    let dx:i32=0
+    let dy:i32=0
+    let melhor:f32=-2.0
+    for y in -busca..=busca {
+        for x in -busca..=busca {
+            let c=analise_contra_corr(ba,bb,h,x,y)
+            if c>melhor {melhor=c;dx=x;dy=y}
+        }
+    }
+    let soma:Vec<f32>=[0.0,0.0,0.0]
+    let n:f32=0.0
+    for y in std.num.max(0,dy)..std.num.min(h,h+dy) {
+        for x in std.num.max(0,dx)..std.num.min(128,128+dx) {
+            let i=(y.to_u64()*128+x.to_u64())*3
+            let j=((y-dy).to_u64()*128+(x-dx).to_u64())*3
+            for c in 0..3 {soma[c]+=(ga[i+c]-gb[j+c])*255.0}
+            n+=1.0
+        }
+    }
+    AnaliseContra {
+        dx:dx.to_f32()/128.0,dy:dy.to_f32()/h.to_f32(),
+        r:soma[0]/n,g:soma[1]/n,b:soma[2]/n,
+        forma:if melhor>0.0 {melhor} else {0.0},
+    }
+}
+

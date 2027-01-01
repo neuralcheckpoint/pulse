@@ -1,0 +1,3533 @@
+namespace motor
+priv extern service Win {
+    fn calcular_scopes(@ptr bgra:[u8], w:i32, h:i32, @ptr mut hist:[u8], @ptr mut onda:[u8],
+                @ptr mut vetor:[u8], @ptr b:[u8], corte:i32)->i32 = "pulse_scopes_cpu"
+ fn gpu(@ptr pix:[u8],w:i32,h:i32,@ptr mut saida:[u8],ow:i32,oh:i32,canal:i32,stops:f64,diag:i32,modo:i32,@ptr b:[u8],cortina:f64,flags:i32)->i32 = "pulse_gpu";
+ fn preparar_gpu(warp:i32) = "pulse_gpu_prepare";
+ fn fechar_gpu() = "pulse_gpu_close";
+ fn absoluto(@ptr path:[u16],n:u32,@ptr mut buf:[u16],fim:u64)->u32 = "GetFullPathNameW";
+ fn pena(tipo:i32,largura:i32,cor:u32)->u64 = "CreatePen";
+ fn mover(dc:u64,x:i32,y:i32,p:u64)->i32 = "MoveToEx";
+ fn linha(dc:u64,x:i32,y:i32)->i32 = "LineTo";
+ fn limitar(dc:u64,l:i32,t:i32,r:i32,b:i32)->i32 = "IntersectClipRect";
+ fn ler_pixel(dc:u64,x:i32,y:i32)->u32 = "GetPixel";
+ fn sombra(dc:u64,x:i32,y:i32,w:i32,h:i32,src:u64,sx:i32,sy:i32,sw:i32,sh:i32,blend:u32)->i32 = "GdiAlphaBlend";
+ fn rastrear(@ptr mut pedido:[u64])->i32 = "TrackMouseEvent";
+ fn capturar(j:u64)->u64 = "SetCapture";
+ fn filtro(dc:u64,m:i32)->i32 = "SetStretchBltMode";
+ fn tecla(v:i32)->i16 = "GetKeyState";
+ fn criar(ex:u32,classe:std.ffi.CStr,titulo:std.ffi.CStr,estilo:u32,x:i32,y:i32,w:i32,h:i32,pai:u64,menu:u64,app:u64,param:u64)->u64 = "CreateWindowExA";
+ fn exibir(j:u64,n:i32)->i32 = "ShowWindow";
+ fn ler(@ptr mut m:[u64],j:u64,a:u32,b:u32,r:u32)->i32 = "PeekMessageW";
+ fn despachar(@ptr m:[u64])->i64 = "DispatchMessageW";
+ fn traduzir(@ptr m:[u64])->i32 = "TranslateMessage";
+ fn minusculas(@ptr mut texto:[u16],n:u32)->u32 = "CharLowerBuffW";
+ fn dc(j:u64)->u64 = "GetDC";
+ fn liberar(j:u64,d:u64)->i32 = "ReleaseDC";
+ fn area(j:u64,@ptr mut rect:[i32])->i32 = "GetClientRect";
+ fn ret_janela(j:u64,@ptr mut rect:[i32])->i32 = "GetWindowRect";
+ fn minimizada(j:u64)->i32 = "IsIconic";
+ fn visivel(j:u64)->i32 = "IsWindowVisible";
+ fn monitor_ret(@ptr rect:[i32],flags:u32)->u64 = "MonitorFromRect";
+ fn monitor_info(m:u64,@ptr mut dados:[i32])->i32 = "GetMonitorInfoW";
+ fn ponto_cliente(j:u64,@ptr mut ponto:[i32])->i32 = "ScreenToClient";
+ fn pintar(d:u64,x:i32,y:i32,w:i32,h:i32,op:u32)->i32 = "PatBlt";
+ fn pincel(c:u32)->u64 = "CreateSolidBrush";
+ fn escolher(d:u64,obj:u64)->u64 = "SelectObject";
+ fn apagar(obj:u64)->i32 = "DeleteObject";
+ fn destruir(j:u64)->i32 = "DestroyWindow";
+ fn esticar(d:u64,x:i32,y:i32,w:i32,h:i32,sx:i32,sy:i32,sw:i32,sh:i32,@ptr pix:[u8],@ptr info:[i32],uso:u32,op:u32)->i32 = "StretchDIBits";
+ fn enviar(j:u64,msg:u32,a:u64,b:u64)->i64 = "SendMessageW";
+ fn soltar()->i32 = "ReleaseCapture";
+ fn zoom(j:u64)->i32 = "IsZoomed";
+ fn tempo()->u64 = "GetTickCount64";
+ fn frequencia(@ptr mut valor:[i64])->i32 = "QueryPerformanceFrequency";
+ fn contador(@ptr mut valor:[i64])->i32 = "QueryPerformanceCounter";
+ fn criar_timer(attr:u64,nome:u64,flags:u32,acesso:u32)->u64 = "CreateWaitableTimerExW";
+ fn armar_timer(timer:u64,@ptr prazo:[i64],periodo:i32,callback:u64,arg:u64,retomar:i32)->i32 = "SetWaitableTimer";
+ fn fechar_handle(handle:u64)->i32 = "CloseHandle";
+ fn esperar(n:u32,@ptr handles:[u64],ms:u32,mascara:u32,flags:u32)->u32 = "MsgWaitForMultipleObjectsEx";
+ fn ram(@ptr mut status:[u64])->i32 = "GlobalMemoryStatusEx";
+ fn flush()->i32 = "GdiFlush";
+ fn drop(h:u64,i:u32,@ptr mut dst:[u16],n:u32)->u32 = "DragQueryFileW";
+ fn fimdrop(h:u64) = "DragFinish";
+ fn unicode(cp:u32,f:u32,@ptr a:[u16],n:i32,@ptr mut b:[u8],l:i32,d:u64,e:u64)->i32 = "WideCharToMultiByte";
+ fn validar(j:u64,r:u64)->i32 = "ValidateRect";
+ fn memoria(dc:u64)->u64 = "CreateCompatibleDC";
+ fn bitmap(dc:u64,w:i32,h:i32)->u64 = "CreateCompatibleBitmap";
+ fn limpar(dc:u64)->i32 = "DeleteDC";
+ fn copiar(d:u64,x:i32,y:i32,w:i32,h:i32,s:u64,xx:i32,yy:i32,op:u32)->i32 = "BitBlt";
+ fn bits(dc:u64,obj:u64,i:u32,n:u32,@ptr mut a:[u8],@ptr info:[i32],use_:u32)->i32 = "GetDIBits";
+}
+priv fn geometria_player(prefs:Preferencias,restaurar:bool)->GeometriaPrefs needs {Win} {
+ let padrao=GeometriaPrefs {}
+ if !restaurar {return padrao}
+ let (pedido,tem_pos)=prefs_geometria(prefs)
+ let ret:Vec<i32>=[pedido.x,pedido.y,pedido.x+pedido.w,pedido.y+pedido.h]
+ let monitor=Win.monitor_ret(ret,2)
+ let info:Vec<i32>=[40,0,0,0,0,0,0,0,0,0]
+ if monitor==0 || Win.monitor_info(monitor,mut info)==0 {return padrao}
+ let trabalho=GeometriaPrefs {x:info[5],y:info[6],w:info[7]-info[5],h:info[8]-info[6]}
+ prefs_enquadrar_janela(pedido,trabalho,tem_pos)
+}
+
+priv fn lembrar_geometria_player(j:u64,mut prefs:Preferencias) needs {Win} {
+ if Win.visivel(j)==0 || Win.minimizada(j)!=0 || Win.zoom(j)!=0 {return}
+ let externa:Vec<i32>=[0,0,0,0]
+ let cliente:Vec<i32>=[0,0,0,0]
+ if Win.ret_janela(j,mut externa)==0 || Win.area(j,mut cliente)==0 {return}
+ let medida=GeometriaPrefs {x:externa[0],y:externa[1],w:cliente[2]-cliente[0],h:cliente[3]-cliente[1]}
+ prefs_lembrar_geometria(mut prefs,medida)
+}
+
+priv fn agora_ms(mut contagem:[i64],ticks_por_ms:f64)->f64 needs { Win } {
+ if ticks_por_ms == 0.0 || Win.contador(mut contagem) == 0 {return Win.tempo().to_f64()}
+ contagem[0].to_f64()/ticks_por_ms
+}
+
+priv fn esperar_janela(timer:[u64],mut prazo:[i64],restante:f64)->bool needs { Win } {
+ // QS_ALLINPUT and MWMO_INPUTAVAILABLE include messages already inspected.
+ if restante < 0.0 {return Win.esperar(0,timer,4294967295,0x04ff,4) != 4294967295}
+ if restante == 0.0 {return true}
+ prazo[0] = -std.f64.ceil(restante*10000.0).to_i64()
+ if timer[0] != 0 && Win.armar_timer(timer[0],prazo,0,0,0,0) != 0 {
+    return Win.esperar(1,timer,4294967295,0x04ff,4) != 4294967295
+ }
+ Win.esperar(0,timer,std.num.min(4294967294.0,std.f64.ceil(restante)).to_u32(),0x04ff,4) != 4294967295
+}
+
+priv fn limite_cache_previa(ocupado:u64)->u64 needs { Win } {
+ // MEMORYSTATUSEX stores total and available physical memory in words 1 and 2.
+ let status:Vec<u64> = [64,0,0,0,0,0,0,0]
+ if Win.ram(mut status) == 0 {return 0}
+ memoria_orcamento_previa(status[1],status[2],ocupado)
+}
+
+priv fn fundo(dc:u64,w:i32,h:i32) needs { Win } {
+ let p = Win.pincel(0x121212)
+ let ant = Win.escolher(dc,p)
+ Win.pintar(dc,0,0,w,h,0x00f00021)
+ Win.escolher(dc,ant)
+ let _ = Win.apagar(p)
+}
+priv fn cabecalho(w:i32,h:i32)->Vec<i32> {
+ [40,w,-h,2097153,0,0,0,0,0,0,0,0,0,0]
+}
+priv fn abrir_soltos(handle:u64)->Vec<str> needs { Win } {
+ let a:Vec<u16> = Vec.filled(32768,0)
+ let b:Vec<u8> = Vec.filled(131072,0)
+ let arquivos:Vec<str> = []
+ let total = std.num.min(Win.drop(handle,4294967295,mut a,0).to_u64(),1024)
+ for i in 0..total {
+    let n = Win.drop(handle,i.to_u32(),mut a,32768)
+    if n == 0 {continue}
+    let k = Win.unicode(65001,0,a,n.to_i32(),mut b,131072,0,0)
+    if k > 0 {arquivos.push(std.text.from_utf8_lossy(b[0..k.to_u64()]))}
+ }
+ Win.fimdrop(handle)
+ arquivos
+}
+priv fn imagem(dc:u64,pix:[u8],x:i32,y:i32,w:i32,h:i32,sw:i32,sh:i32)->bool needs { Win } {
+ if sw*4 >= 5*w && sh*4 >= 5*h && w>0 && h>0 && pix.len()==sw.to_u64()*sh.to_u64()*4 {
+    let r = reduzir(pix,sw.to_u64(),sh.to_u64(),w.to_u64(),h.to_u64())
+    let inf = cabecalho(w,h)
+    let n = Win.esticar(dc,x,y,w,h,0,0,w,h,r,inf,0,0x00cc0020)
+    return n != 0 && n != -1
+ }
+ let info = cabecalho(sw,sh)
+ let linhas = Win.esticar(dc,x,y,w,h,0,0,sw,sh,pix,info,0,0x00cc0020)
+ linhas != 0 && linhas != -1
+}
+priv fn visor_sombrear(dc:u64,r:RetVisor,miolo:RetVisor) needs { Win } {
+ let preto = Win.memoria(dc)
+ let bmp = Win.bitmap(dc,1,1)
+ if preto == 0 || bmp == 0 {
+    if preto != 0 {Win.limpar(preto)}
+    if bmp != 0 {Win.apagar(bmp)}
+    return
+ }
+ let ant = Win.escolher(preto,bmp)
+ Win.pintar(preto,0,0,1,1,0x00000042)
+ let bx = miolo.x+miolo.w
+ let by = miolo.y+miolo.h
+ let faixas:Vec<RetVisor> = [
+     RetVisor {x:r.x,y:r.y,w:r.w,h:miolo.y-r.y},
+     RetVisor {x:r.x,y:by,w:r.w,h:r.y+r.h-by},
+     RetVisor {x:r.x,y:miolo.y,w:miolo.x-r.x,h:miolo.h},
+     RetVisor {x:bx,y:miolo.y,w:r.x+r.w-bx,h:miolo.h},
+ ]
+ for faixa in faixas {
+    if faixa.w > 0 && faixa.h > 0 {
+       Win.sombra(dc,faixa.x,faixa.y,faixa.w,faixa.h,preto,0,0,1,1,190*65536)
+    }
+ }
+ Win.escolher(preto,ant)
+ Win.apagar(bmp)
+ let _ = Win.limpar(preto)
+}
+
+priv fn fs_pintar(dc:u64,s:Estado,fs:FrameStore,pixels:[u8],ew:i32,topo:i32,altura:i32,dx:i32,dy:i32,iw:i32,ih:i32,exr:bool)->bool needs {Win,BarraWin} {
+ let slot = fs.slots[fs.ativo-1]
+ let modo = fs.modo
+ let x = (ew-dx)/2+s.visor.pan_x.to_i32()
+ let y = topo+(altura-dy)/2+s.visor.pan_y.to_i32()
+ if modo == FS_DIFERENCA && !s.tocando && iw == slot.w && ih == slot.h {
+    let dif = Vec.with_capacity_u8(pixels.len())
+    dif.push_bytes(pixels)
+    colorir_temporal(mut dif,slot.pixels)
+    colorir_quadro(mut dif,iw,ih,if s.video_cor_pronta {0} else {s.canal},if exr || s.video_cor_pronta {0.0} else {s.stops},s.diag)
+    return imagem(dc,dif,x,y,dx,dy,iw,ih)
+ }
+ let a = quadro_cor(pixels,iw,ih,s,exr,s.video_cor_pronta)
+ if modo == FS_DIFERENCA {return imagem(dc,a,x,y,dx,dy,iw,ih)}
+ let b = quadro_cor(slot.pixels,slot.w,slot.h,s,slot.exr,slot.cor_pronta)
+ let by = std.f64.round(dx.to_f64()*slot.h.to_f64()/slot.w.to_f64()).to_i32()
+ if modo == FS_SO_B {return imagem(dc,b,x,y,dx,by,slot.w,slot.h)}
+ if modo == FS_LADO {
+    let meia = ew/2
+    let ax = std.num.min(dx,std.num.max(1,meia-24))
+    let ay = std.f64.round(ax.to_f64()*ih.to_f64()/iw.to_f64()).to_i32()
+    let bx = std.num.min(ax,std.f64.round(std.num.max(1,altura-48).to_f64()*slot.w.to_f64()/slot.h.to_f64()).to_i32())
+    let bh = std.f64.round(bx.to_f64()*slot.h.to_f64()/slot.w.to_f64()).to_i32()
+    let tem_a = imagem(dc,a,(meia-ax)/2,topo+(altura-ay)/2,ax,ay,iw,ih)
+    let tem_b = imagem(dc,b,meia+(ew-meia-bx)/2,topo+(altura-bh)/2,bx,bh,slot.w,slot.h)
+    return tem_a && tem_b
+ }
+ let corte = x+std.f64.round(fs.cortina*dx.to_f64()).to_i32()
+ let tem_a = imagem(dc,a,x,y,dx,dy,iw,ih)
+ let estado = BarraWin.salvar(dc)
+ if estado == 0 {return tem_a}
+ Win.limitar(dc,corte,topo,ew,topo+altura)
+ let tem_b = imagem(dc,b,x,y,dx,by,slot.w,slot.h)
+ BarraWin.restaurar(dc,estado)
+ if corte >= 0 && corte < ew {barra_ret(dc,BARRA_AMBAR,corte,topo,1,altura)}
+ tem_a || tem_b
+}
+
+priv fn foto_nome(path:str)->str {
+ let partes = path.replace("\\","/").split("/")
+ if partes.is_empty() {""} else {partes[partes.len()-1].clone()}
+}
+
+priv fn tecla_quadro(j:u64,mut fs:FrameStore,k:u64,ctrl:bool,alt:bool,shift:bool,pixels:[u8],nome:str,seq:[str],recebido:u64,w:i32,h:i32,s:Estado,exr:bool)->str needs {QuadroWin,std.sys.Fs} {
+ let q=if recebido==std.u64.MAX {0} else if seq.len==0 {recebido+1} else {numero_serie(seq[recebido])}
+ if ctrl && !alt && k >= 49 && k <= 52 {
+    let n = k-48
+    let salvo=if q==0 || seq.len==0 {fs_salvar(mut fs,n,pixels,nome,q,w,h)}
+              else {fs_salvar(mut fs,n,pixels,foto_nome(seq[recebido]),q,w,h)}
+    return if salvo {
+       fs.slots[n-1].exr=exr
+       fs.slots[n-1].cor_pronta=s.video_cor_pronta
+       "FS${n} salvo (q ${q})"
+    } else {"Sem quadro na tela para salvar"}
+ }
+ if alt && !ctrl && k >= 49 && k <= 52 {
+    let n = k-48
+    if !fs_alternar(mut fs,n) {return "FS${n} vazio (Ctrl+${n} salva)"}
+    return if fs.ativo == 0 {"FS${n} desligado"} else {"FS${n} ativo"}
+ }
+ let cor = quadro_cor(pixels,w,h,s,exr,s.video_cor_pronta)
+ if k == 83 && shift {return quadro_salvar_png(j,cor,q,w,h)}
+ if cor.is_empty() {return "Sem quadro na tela para copiar"}
+ if quadro_copiar(j,cor,w,h) {"Quadro ${q} copiado (${w}×${h})"} else {"Falha ao copiar o quadro"}
+}
+
+priv fn tecla_de_quadro(k:u64,ctrl:bool,alt:bool,shift:bool)->bool {
+ (k >= 49 && k <= 52 && ctrl != alt) || (ctrl && !alt && ((k == 67 && !shift) || (k == 83 && shift)))
+}
+
+priv fn scopes_rapido(pixels:[u8],w:i32,h:i32)->ScopesRgb needs {Win} {
+    scopes_rapido_cortina(pixels,[],w,h,w)
+}
+
+// Sample the composed image without allocating or filling a full-size BGRA copy.
+priv fn scopes_rapido_cortina(a:[u8],b:[u8],w:i32,h:i32,corte:i32)->ScopesRgb needs {Win} {
+    if w<=0 || h<=0 || a.len()!=w.to_u64()*h.to_u64()*4 {return ScopesRgb {hist:[],onda:[],vetor:[]}}
+    let coluna=if b.len()==a.len() {std.num.clamp(corte,0,w)} else {w}
+    let hist=Vec.filled<u8>(256*96*4,0)
+    let onda=Vec.filled<u8>(256*256*4,0)
+    let vetor=Vec.filled<u8>(256*256*4,0)
+    if Win.calcular_scopes(a,w,h,mut hist,mut onda,mut vetor,b,coluna)==0 {
+        if coluna==w {return scopes(a,w,h)}
+        let mistura=Vec.with_capacity_u8(a.len())
+        mistura.push_bytes(a)
+        let linha=w.to_u64()*4
+        let desde=coluna.to_u64()*4
+        for y in 0..h.to_u64() {
+            let inicio=y*linha+desde
+            let fim=(y+1)*linha
+            let _=std.slice.copy_from(mut mistura.items.slice_mut(inicio,fim),b[inicio..fim])
+        }
+        return scopes(mistura,w,h)
+    }
+    ScopesRgb {hist,onda,vetor}
+}
+
+priv fn scopes_pintar(dc:u64,pixels:[u8],iw:i32,ih:i32,x:i32,y:i32) needs {Win} {
+ scopes_exibir(dc,scopes_rapido(pixels,iw,ih),x,y)
+}
+
+priv fn scopes_exibir(dc:u64,sc:ScopesRgb,x:i32,y:i32) needs {Win} {
+ imagem(dc,sc.hist,x,y,256,96,256,96)
+ imagem(dc,sc.onda,x,y+96,256,256,256,256)
+ let _=imagem(dc,sc.vetor,x,y+352,256,256,256,256)
+}
+
+priv struct Pintura {raw:Vec<u8>, apresentou:bool}
+
+priv fn captura_validar(mut raw:Vec<u8>, linhas:i32, altura:i32) {
+ if linhas != altura {raw.clear()}
+}
+
+priv fn captura_dib(dc:u64,obj:u64,w:i32,h:i32)->Vec<u8> needs {Win} {
+ let raw:Vec<u8> = Vec.filled(w.to_u64()*h.to_u64()*4,0)
+ let linhas = Win.bits(dc,obj,0,h.to_u32(),mut raw,cabecalho(w,h),0)
+ captura_validar(mut raw,linhas,h)
+ move raw
+}
+priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b_ref:Comparacao,revisao:bool,modo:u64,w:i32,h:i32,iw:i32,ih:i32,foto:bool,destino:u64,fs:FrameStore,aviso:str,doc:Sessao,n:u64,exr_a:bool,cor_tela:str,grade:Takes,cena:AbcCena,eh_abc:bool,sobre:SobreVisor,luzes:MixerLuzes,camada:str,sonda:SondaExr,cripto:[u8],texto_cripto:str,rev:Revisao,proxy:(i32,i32),seq:Vec<str>)->Pintura needs { Win, BarraWin, AbcWin } {
+ render.usado=false
+ if w<=0 || h<=0 {return Pintura {raw:[],apresentou:false}}
+ let d = Win.dc(j)
+ if d==0 {return Pintura {raw:[],apresentou:false}}
+ defer {let _=Win.liberar(j,d)}
+ let dc = Win.memoria(d)
+ if dc==0 {return Pintura {raw:[],apresentou:false}}
+ let obj = Win.bitmap(d,w,h)
+ if obj==0 {
+    let _=Win.limpar(dc)
+    return Pintura {raw:[],apresentou:false}
+ }
+ defer {
+    let _=Win.limpar(dc)
+    let _=Win.apagar(obj)
+ }
+ let ant = Win.escolher(dc,obj)
+ if ant==0 || ant==std.u64.MAX {return Pintura {raw:[],apresentou:false}}
+ Win.filtro(dc,4)
+ fundo(dc,w,h)
+ let es_tela:u64 = 0
+ let desenhou = false
+ let pixel:Option<PixelVisor> = .None
+ let area = visor_area(w,h,s.cinema,s.scopes)
+ let lista=checklist_area(area,s.total>0 && s.checklist.aberto && !s.cinema && !revisao && !takes_visivel(grade) && !s.visor.ajuda)
+ area.w-=lista.w
+ let painel = luzes_area(area,luzes)
+ area.w-=painel.w
+ if eh_abc {
+    abc_desenhar(dc,cena,w,area.y,area.h,b_ref)
+    desenhou=cena.aviso.is_empty()
+ } else if takes_visivel(grade) {
+    desenhou=takes_pintar(dc,s,grade,pixels,iw,ih,w,area.y,area.h)
+ } else if iw > 0 && ih > 0 && pixels.len > 0 {
+    let (pw,ph)=proxy
+    let ew = area.w
+    let ref_b = b_ref.pixels
+    let exposicao = if exr_a || s.video_cor_pronta {0.0} else {s.stops}
+    let canal = if s.video_cor_pronta {0} else {s.canal}
+    // O enquadramento inicial da cortina também serve às capturas já produzidas pela fila.
+    let cortina_inicial = modo == 1 && s.zoom == 1.0 && s.visor.pan_x == 0.0 && s.visor.pan_y == 0.0
+    let caixa = area
+    if cortina_inicial && !s.cinema {caixa.h += 2}
+    let es = visor_escala(caixa,iw,ih)*s.zoom
+    es_tela = std.f64.round(es*100.0).to_u64()
+    let r = visor_centro(caixa,es,iw,ih,s.visor.pan_x,s.visor.pan_y)
+    if cortina_inicial {
+       r.h = std.num.max(1,(es*ih.to_f64()).to_i32())
+       r.x = (caixa.w-r.w)/2
+       r.y = caixa.y+(caixa.h-r.h)/2
+    }
+    if !revisao && fs.ativo==0 {r=estab_ret(s.estab,r,iw,ih)}
+    let recorte_dc = BarraWin.salvar(dc)
+    Win.limitar(dc,0,area.y,ew,area.y+area.h)
+    Win.filtro(dc,if es >= 1.0 && !cortina_inicial {3} else {4})
+    let cortina_simples = modo==1 && !exr_a && !s.video_cor_pronta && !b_ref.cor_pronta && !video_is_exr(b_ref.caminho) && b_ref.info.w==iw && b_ref.info.h==ih
+    let usar_render=render.rota!=0 && fs.ativo==0 && (!s.scopes || (pw==0 && ph==0)) && cripto.len==0 &&
+        (modo==0 || (cortina_simples && ref_b.len()==pixels.len))
+    let rw=if pw>0 {pw} else {iw}
+    let rh=if ph>0 {ph} else {ih}
+    if usar_render && render_imagem(mut render,dc,pixels,ref_b,r,rw,rh,canal,exposicao,s.diag,modo,s.cortina) {
+       desenhou=true
+       if s.scopes {
+          BarraWin.restaurar(dc,recorte_dc)
+          if modo==1 {
+             let col=(s.cortina*iw.to_f64()).to_i32()
+             scopes_exibir(dc,scopes_rapido_cortina(pixels,ref_b,iw,ih,col),ew+painel.w,area.y)
+          } else {scopes_pintar(dc,pixels,iw,ih,ew+painel.w,area.y)}
+          recorte_dc=BarraWin.salvar(dc)
+          Win.limitar(dc,0,area.y,ew,area.y+area.h)
+       }
+    } else if pw>0 && ph>0 {
+       desenhou=imagem(dc,pixels,r.x,r.y,r.w,r.h,pw,ph)
+    } else if !revisao && !cortina_simples && (modo > 0 || fs.ativo != 0) {
+       if modo > 0 {
+          let rc = comparacao_ret_base(s,r,caixa,iw,ih,b_ref.info,modo)
+          r = RetVisor {x:rc.x,y:rc.y,w:rc.w,h:rc.h}
+          es_tela = std.f64.round(rc.w.to_f64()/iw.to_f64()*100.0).to_u64()
+          let mesmo=iw==b_ref.info.w && ih==b_ref.info.h && b_ref.quadro!=std.u64.MAX
+          let uniforme=(exr_a || s.video_cor_pronta)==(video_is_exr(b_ref.caminho) || b_ref.cor_pronta)
+          let mistura=mesmo && uniforme && (modo==2 || (modo==3 && !s.tocando)) && !s.scopes && cripto.len==0
+          if mistura && render_imagem(mut render,dc,pixels,ref_b,r,iw,ih,canal,exposicao,s.diag,modo,s.cortina) {
+             desenhou=true
+          } else {desenhou = pintar_comparacao(dc,s,pixels,b_ref,rc,ew,area.y,area.h,iw,ih,modo,exr_a)}
+       } else {
+          desenhou = fs_pintar(dc,s,fs,pixels,ew,area.y,area.h,r.w,r.h,iw,ih,exr_a)
+          if !s.cinema {
+             let slot = fs.slots[fs.ativo-1]
+             let tipo = match fs.modo {FS_LADO=>"lado a lado",FS_DIFERENCA=>"diferença",FS_SO_B=>"só B",_=>"cortina"}
+             barra_texto(dc,"FS${fs.ativo}  ${slot.nome} q${slot.quadro}  ·  $tipo",BARRA_AMBAR,ew/2,area.y,ew/2-12,24,2)
+          }
+       }
+       if s.scopes {
+          BarraWin.restaurar(dc,recorte_dc)
+          scopes_pintar(dc,pixels,iw,ih,ew+painel.w,area.y)
+          recorte_dc = BarraWin.salvar(dc)
+          Win.limitar(dc,0,area.y,ew,area.y+area.h)
+       }
+    } else if canal == 0 && exposicao == 0.0 && s.diag == 0 && s.modo == 0 && cripto.len==0 {
+       if s.scopes {
+          BarraWin.restaurar(dc,recorte_dc)
+          scopes_pintar(dc,pixels,iw,ih,ew+painel.w,area.y)
+          recorte_dc = BarraWin.salvar(dc)
+          Win.limitar(dc,0,area.y,ew,area.y+area.h)
+       }
+       desenhou = imagem(dc,pixels,r.x,r.y,r.w,r.h,iw,ih)
+    } else {
+    let frame:Vec<u8> = []
+    frame.push_bytes(pixels)
+    if modo > 0 && ref_b.len() == frame.len() {
+        if s.modo == 3 {colorir_temporal(mut frame,ref_b)}
+        else {
+           let col = if s.modo == 2 {0} else {(s.cortina*iw.to_f64()).to_u64()}
+           comparacao_cortina(mut frame,ref_b,iw,ih,col)
+        }
+    }
+    if s.scopes {
+        BarraWin.restaurar(dc,recorte_dc)
+        scopes_pintar(dc,frame,iw,ih,ew+painel.w,area.y)
+        recorte_dc = BarraWin.salvar(dc)
+        Win.limitar(dc,0,area.y,ew,area.y+area.h)
+    }
+    colorir_quadro(mut frame,iw,ih,canal,exposicao,s.diag)
+    cripto_ambar(mut frame,cripto)
+    desenhou = imagem(dc,frame,r.x,r.y,r.w,r.h,iw,ih)
+    }
+    if !revisao && fs.ativo==0 {
+       contra_pintar(dc,s.contra,s.quadro,s.total,area,r)
+       estab_pintar(dc,s.estab,area,r,iw,ih)
+    }
+    let mx = s.visor.mouse_x
+    let my = s.visor.mouse_y
+    if !s.cinema && !s.visor.ajuda && visor_dentro(area,mx,my) {
+       let sondado=if pw>0 && ph>0 {visor_pixel(r,pw,ph,pixels,mx,my)} else {visor_pixel(r,iw,ih,pixels,mx,my)}
+       if sondado is .Some(p) {
+          if pw>0 && ph>0 {
+             p.x=((mx-r.x).to_i64()*iw.to_i64()/r.w.to_i64()).to_i32()
+             p.y=ih-1-((my-r.y).to_i64()*ih.to_i64()/r.h.to_i64()).to_i32()
+          }
+          p.cor = Win.ler_pixel(dc,mx,my)
+          if exr_a && !s.tocando && modo==0 && fs.ativo==0 {
+             p.linear=sonda_rgba(sonda,p.x,p.y,iw,ih)
+          }
+          pixel = .Some(p)
+       }
+    }
+    if !revisao {pintar_notas(dc,doc,n,r,iw,ih)}
+    visor_guias(dc,r,s.visor)
+    if !s.cinema && !revisao {
+       gesto_qc_pintar(dc,s,gesto_qc_vista(s,area,iw,ih,b_ref,modo,fs,exr_a),area)
+    }
+    BarraWin.restaurar(dc,recorte_dc)
+ }
+ if !takes_visivel(grade) {luzes_pintar(dc,painel,luzes,camada)}
+ if !s.cinema {barras(dc,w,h,nome,s.quadro,s.total,s.fps,s.tocando,s.canal,s.stops,iw,ih,es_tela,s.alertas,pixel,cor_tela,s,n)}
+ if !s.cinema && !revisao {revisao_rodape(dc,rev,s.total,w,h)}
+ if !s.visor.ajuda && !s.cinema && !revisao && !takes_visivel(grade) && !s.notas.lista.is_empty() {
+    notas_pintar_marcas(dc,s.notas,w,h,s.total)
+    notas_pintar_visor(dc,s.notas,s.quadro,if s.ficha.aberta {std.num.min(area.w,w-std.num.min(400,w/2))} else {area.w},h)
+ }
+ if !s.cinema && !revisao && !takes_visivel(grade) {
+    marcadores_pintar(dc,doc.marcadores,seq,s,w,h,!s.notas.lista.is_empty(),!s.visor.ajuda && !sobre.menu.aberto)
+ }
+ if s.visor.ajuda {
+    let area_ajuda=visor_area(w,h,s.cinema,false)
+    let clip=BarraWin.salvar(dc)
+    Win.limitar(dc,area_ajuda.x,area_ajuda.y,area_ajuda.x+area_ajuda.w,area_ajuda.y+area_ajuda.h)
+    atalhos_pintar(dc,area_ajuda,sobre.extras,s.idioma_en)
+    BarraWin.restaurar(dc,clip)
+ }
+ if !s.visor.ajuda && !s.subtitulo.is_empty() {legenda_pintar(dc,s.subtitulo,area.w,area.y+area.h)}
+ if !s.texto_qc.is_empty() && !s.visor.ajuda && !s.cinema && !revisao {
+    visor_placa(dc,s.texto_qc,BARRA_AMBAR,12,area.y+area.h-24,false)
+ }
+ if s.monitor && !s.visor.ajuda {
+    let backend=if !render.usado {"CPU"} else if render.rota==2 {"WARP"} else {"D3D11"}
+    visor_placa(dc,"${s.texto_monitor}  ·  $backend",BARRA_FORTE,12,area.y+8,false)
+ }
+ if !texto_cripto.is_empty() && !s.visor.ajuda && !takes_visivel(grade) {
+    let clip=BarraWin.salvar(dc)
+    Win.limitar(dc,0,area.y,area.w,area.y+area.h)
+    visor_placa(dc,texto_cripto,BARRA_AMBAR,12,area.y+30,false)
+    BarraWin.restaurar(dc,clip)
+ }
+ if !aviso.is_empty() {
+    let y = if s.cinema {h-32} else {h-83}
+    let largura = std.num.min(w-24,480)
+    barra_ret(dc,0x121212,12,y,largura,24)
+    barra_texto(dc,aviso,BARRA_AMBAR,18,y,largura-12,24,0)
+ }
+ if s.total==0 && !eh_abc && !s.visor.ajuda {
+    let guardado=BarraWin.salvar(dc)
+    let _=BarraWin.fundo(dc,1)
+    let f=barra_fonte("Segoe UI",22)
+    let g=barra_fonte("Segoe UI",15)
+    let _=BarraWin.selecionar(dc,f)
+    barra_texto(dc,traduz(s.idioma_en,"Solte um vídeo, uma sequência EXR, uma cena Alembic ou uma fila de QC","Drop a video, an EXR sequence, an Alembic scene or a QC queue"),BARRA_FORTE,12,h/2-42,w-24,32,1)
+    let _=BarraWin.selecionar(dc,g)
+    barra_texto(dc,traduz(s.idioma_en,"Botão direito para abrir um arquivo    ·    F1 para ver os atalhos","Right-click to open a file    ·    F1 for shortcuts"),BARRA_FRACO,12,h/2,w-24,25,1)
+    BarraWin.restaurar(dc,guardado)
+    BarraWin.apagar(f)
+    let _=BarraWin.apagar(g)
+ }
+ if !s.visor.ajuda && s.ficha.aberta {
+    let painel_ficha=std.num.min(400,w/2)
+    ficha_pintar(dc,s.ficha,w-painel_ficha,area.y,painel_ficha,area.h)
+ }
+ if lista.w>0 {checklist_pintar(dc,lista,s.checklist,s.fim-s.ini+1)}
+ if sobre.menu.aberto {menu_pintar(dc,sobre.menu,area,sobre.itens,s.idioma_en)}
+ let apresentou = false
+ if !foto {
+    apresentou = Win.copiar(if destino != 0 {destino} else {d},0,0,w,h,dc,0,0,0x00cc0020) != 0
+    if destino != 0 && Win.flush() == 0 {apresentou = false}
+ }
+ let restaurado=Win.escolher(dc,ant)
+ let raw=if foto && restaurado!=0 && restaurado!=std.u64.MAX {captura_dib(dc,obj,w,h)} else {[]}
+ Pintura {raw:move raw,apresentou:desenhou && apresentou}
+}
+priv fn clique(j:u64,mut s:Estado,x:i32,y:i32,w:i32,h:i32,duplo:bool)->bool needs { Win } {
+ if s.cinema {return false}
+ if y < 34 {
+    if x >= w-173 && x < w-145 {s.visor.ajuda = !s.visor.ajuda; return false}
+    if x >= w-44 {return true}
+    if x >= w-88 || duplo {let _ = Win.exibir(j,if Win.zoom(j) != 0 {9} else {3})}
+    else if x >= w-132 {let _ = Win.exibir(j,6)}
+    else if w >= 560 && x >= w-537 && x < w-382 {
+       s.canal = if x < w-502 {0} else {1 + (x-w+502).to_u64()/24}
+    } else if w >= 400 && x >= w-371 && x < w-330 {s.diag = (s.diag+1)%10}
+    else if w >= 400 && x >= w-311 && x < w-263 {s.stops = 0.0}
+    else {
+       Win.soltar()
+       let _ = Win.enviar(j,161,2,0)
+    }
+ } else if y > h-34 && s.total > 1 {
+    if x < 40 {tecla(mut s,32)}
+    else if x>=40 && x<112 {
+       if duplo {s.editar_numero=true;s.digitos="";s.tocando=false}
+       else {s.em_quadros=!s.em_quadros}
+    }
+    else if ui_scrub(x,w,s.total) is .Some(q) {
+      s.tocando = false
+      s.quadro = q
+    }
+ }
+ false
+}
+
+priv fn visor_coord(p:u64)->i32 {
+ let n = (p&65535).to_i32()
+ if n < 32768 {n} else {n-65536}
+}
+
+priv fn visor_tecla(mut s:Estado,k:u64,shift:bool,repetiu:bool)->bool {
+ if k == 112 {
+    if !repetiu {s.visor.ajuda = !s.visor.ajuda}
+    return true
+ }
+ if s.visor.ajuda && k == 27 {s.visor.ajuda = false; return true}
+ if k == 81 {
+    if !repetiu {
+       if shift {s.visor.segura = !s.visor.segura} else {s.visor.recorte = (s.visor.recorte+1)%8}
+    }
+    return true
+ }
+ if shift && (k == 37 || k == 39) {
+    for i in 0..10 {tecla(mut s,k)}
+    return true
+ }
+ false
+}
+
+priv fn visor_mouse(j:u64,mut s:Estado,id:u64,flags:u64,x:i32,y:i32,w:i32,h:i32,iw:i32,ih:i32,extras:u64,v:RetVisor)->bool needs { Win } {
+ let mx = s.visor.mouse_x
+ let my = s.visor.mouse_y
+ s.visor.mouse_x = x
+ s.visor.mouse_y = y
+ if id == 675 {
+    s.visor.mouse_x = -1
+    s.visor.mouse_y = -1
+    if s.visor.arrasto != 0 {s.visor.arrasto = 0; Win.soltar()}
+    return false
+ }
+ if id == 514 || id == 520 {
+    if s.visor.arrasto != 0 {s.visor.arrasto = 0; Win.soltar()}
+    return false
+ }
+ if id == 512 {
+    if mx < 0 || my < 0 {
+       let rastreio:Vec<u64> = [24+2*4294967296,j,0]
+       Win.rastrear(mut rastreio)
+    }
+    if s.visor.arrasto != 0 && (flags&17) == 0 {s.visor.arrasto = 0}
+    if s.visor.arrasto == 1 {
+       s.visor.pan_x += (x-mx).to_f64()
+       s.visor.pan_y += (y-my).to_f64()
+    } else if s.visor.arrasto == 2 && iw > 0 && ih > 0 {
+       let r = visor_centro(v,visor_escala(v,iw,ih)*s.zoom,iw,ih,s.visor.pan_x,s.visor.pan_y)
+       s.cortina = std.num.max(0.0,std.num.min(1.0,(x-r.x).to_f64()/r.w.to_f64()))
+    } else if (flags&1) != 0 && y > h-34 && !s.cinema {
+       return clique(j,mut s,x,y,w,h,false)
+    }
+    return false
+ }
+ if id == 522 {
+    let delta = visor_coord(flags>>16).to_f64()/120.0
+    if s.visor.ajuda {return false}
+    if !s.cinema && y>h-34 && x<40 {
+       s.volume=ui_volume_roda(s.volume,delta)
+    } else if !s.cinema && w >= 400 && y >= 0 && y < 34 && x >= w-311 && x < w-263 {
+       s.stops = ui_exposicao_roda(s.stops,delta)
+    } else if iw > 0 && ih > 0 && visor_dentro(v,x,y) && delta != 0.0 {
+       let ajuste = visor_escala(v,iw,ih)
+       let anterior = s.zoom
+       s.zoom = std.num.max(0.02/ajuste,std.num.min(64.0/ajuste,anterior*std.f64.exp(0.12*delta)))
+       visor_zoom(mut s.visor,anterior,s.zoom,v,x,y)
+    }
+    return false
+ }
+ if s.visor.ajuda {
+    let area_ajuda=visor_area(w,h,s.cinema,false)
+    if visor_dentro(area_ajuda,x,y) {
+       if !visor_dentro(atalhos_caixa(area_ajuda,extras,s.idioma_en),x,y) {s.visor.ajuda=false}
+       return false
+    }
+ }
+ if visor_dentro(v,x,y) && iw > 0 && ih > 0 {
+    if id == 515 {s.cinema = !s.cinema; return false}
+    let r = visor_centro(v,visor_escala(v,iw,ih)*s.zoom,iw,ih,s.visor.pan_x,s.visor.pan_y)
+    let cortina = r.x.to_f64()+r.w.to_f64()*s.cortina
+    s.visor.arrasto = if id == 513 && s.modo == 1 && std.f64.abs(x.to_f64()-cortina) <= 10.0 {2} else {1}
+    Win.capturar(j)
+    return false
+ }
+ if id == 519 {return false}
+ clique(j,mut s,x,y,w,h,id == 515)
+}
+
+priv fn referencia_alertas_compativel(a:VideoInfo,b:VideoInfo)->bool {
+ !b.imagem && a.w == b.w && a.h == b.h && a.total == b.total && a.fps == b.fps
+}
+
+priv fn coordenada(valor:u64)->i32 {
+ let n = (valor & 65535).to_i32()
+ if n >= 32768 {n-65536} else {n}
+}
+
+priv fn pintar_fila(j:u64,w:i32,h:i32,f:FilaQC,captura:bool)->Vec<u8> needs { Win, BarraWin } {
+ let destino = Win.dc(j)
+ let dc = Win.memoria(destino)
+ let bmp = Win.bitmap(destino,w,h)
+ let ant = Win.escolher(dc,bmp)
+ Win.filtro(dc,4)
+ fundo(dc,w,h)
+ painel_desenhar(dc,w,h,f)
+ let raw:Vec<u8> = []
+ if !captura {Win.copiar(destino,0,0,w,h,dc,0,0,0x00cc0020)}
+ Win.escolher(dc,ant)
+ if captura {
+    raw.resize_u8(w.to_u64()*h.to_u64()*4,0)
+    let linhas = Win.bits(dc,bmp,0,h.to_u32(),mut raw,cabecalho(w,h),0)
+    if linhas != h {raw.clear()}
+ }
+ Win.apagar(bmp)
+ Win.limpar(dc)
+ Win.liberar(j,destino)
+ move raw
+}
+
+priv enum SaidaFila { Fechar, Arquivo(Vec<str>), Comparar(u64), Erro }
+
+priv fn interagir_fila(j:u64,mut f:FilaQC,foto:str,pedido:Option<u64>)->SaidaFila
+    needs { Win, BarraWin, VideoWin, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+ if pedido is .Some(evento) {
+    if fila_escolher_evento(mut f,evento) {
+       if fila_abrir(mut f) is .Some(ordinal) {return .Comparar(ordinal)}
+    }
+    let detalhe = if f.aviso.is_empty() {"Selecione um alerta existente do shot."} else {f.aviso.clone()}
+    std.sys.Stdio.eprintln(detalhe)
+    return .Erro
+ }
+ let msg:Vec<u64> = Vec.filled(6,0)
+ let rect:Vec<i32> = Vec.filled(4,0)
+ let ponto:Vec<i32> = Vec.filled(2,0)
+ let vazio:Vec<u64> = [0]
+ let captura = !foto.is_empty()
+ let w:i32 = 1280
+ let h:i32 = 800
+ let sujo = true
+ let mudou_painel = false
+ let pintado_em:Option<u64> = .None
+ while true {
+    while Win.ler(mut msg,0,0,0,1) != 0 {
+       let id = msg[1] & 4294967295
+       if id == 16 || id == 18 {return .Fechar}
+       if id == 563 {return .Arquivo(abrir_soltos(msg[2]))}
+       if id == 15 {Win.validar(j,0); sujo = true; continue}
+       if id == 5 {
+          Win.despachar(msg)
+          mudou_painel = true
+          sujo = true
+          break
+       }
+       if pintado_em is .Some(corte) {
+          if (id == 513 || id == 515 || (id == 256 && msg[2] == 13)) && fila_entrada_anterior(corte,msg[4]) {continue}
+       }
+       let primeiro = f.primeiro
+       let shot = f.selecionado
+       let evento = f.evento
+       let abrir = false
+       if id == 256 {
+          let k = msg[2]
+          if k == 13 {abrir = true}
+          if k == 38 || k == 40 {shot = fila_passo(shot,f.shots.len(),1,k == 40)}
+          if k == 37 || k == 39 {evento = fila_passo(evento,fila_eventos(f),1,k == 39)}
+          if k == 33 || k == 34 {
+             if Win.tecla(16) < 0 {shot = fila_pagina(mut f,true,k == 34,w,h)}
+             else {evento = fila_pagina(mut f,false,k == 34,w,h)}
+          }
+       } else if id == 513 || id == 515 {
+          let alvo = painel_alvo(coordenada(msg[3]),coordenada(msg[3]>>16),w,h,f)
+          if alvo >= 100000 {evento = (alvo-100000).to_u64(); abrir = true}
+          else if alvo > 0 {shot = (alvo-1).to_u64()}
+          else if alvo == -1 || alvo == -2 {shot = fila_pagina(mut f,true,alvo == -2,w,h)}
+          else if alvo == -3 || alvo == -4 {evento = fila_pagina(mut f,false,alvo == -4,w,h)}
+          else if alvo == -5 {Win.exibir(j,6)}
+          else if alvo == -6 || (alvo == -8 && id == 515) {Win.exibir(j,if Win.zoom(j) != 0 {9} else {3})}
+          else if alvo == -7 {return .Fechar}
+          else if alvo == -8 {Win.soltar(); Win.enviar(j,161,2,0)}
+       } else if id == 522 {
+          ponto[0] = coordenada(msg[3])
+          ponto[1] = coordenada(msg[3]>>16)
+          Win.ponto_cliente(j,mut ponto)
+          let adiante = coordenada(msg[2]>>16) < 0
+          if ponto[1] >= 34 {
+             if ponto[0] < painel_medidas(w,h).lateral {shot = fila_pagina(mut f,true,adiante,w,h)}
+             else {evento = fila_pagina(mut f,false,adiante,w,h)}
+          }
+       } else {
+          Win.despachar(msg)
+          continue
+       }
+       if shot != f.selecionado {
+          f.aviso = "Carregando miniaturas…"
+          let _ = pintar_fila(j,w,h,f,false)
+          let _ = fila_selecionar(mut f,shot)
+          mudou_painel = true
+          sujo = true
+          break
+       } else if fila_escolher_evento(mut f,evento) && abrir {
+          f.aviso = "Conferindo o par A/B…"
+          let _ = pintar_fila(j,w,h,f,false)
+          if fila_abrir(mut f) is .Some(ordinal) {return .Comparar(ordinal)}
+       }
+       if primeiro != inicio_visivel(f.primeiro,f.evento,painel_vagas(w,h)) {
+          mudou_painel = true
+          sujo = true
+          break
+       }
+       sujo = true
+    }
+    pintado_em = .None
+    if sujo {
+       Win.area(j,mut rect)
+       if rect[2] > 0 && rect[3] > 0 {w = rect[2]; h = rect[3]}
+       fila_visibilidade(mut f,painel_linhas(w,h),painel_vagas(w,h))
+       let raw = pintar_fila(j,w,h,f,captura)
+       if mudou_painel {
+          pintado_em = .Some(Win.tempo() & 4294967295)
+          mudou_painel = false
+       }
+       if captura {
+          if raw.is_empty() {return .Erro}
+          std.sys.Fs.write(foto,png(raw,w,h))?
+          return .Fechar
+       }
+       sujo = false
+    }
+    if Win.esperar(0,vazio,4294967295,0x04ff,4) == 4294967295 {return .Erro}
+ }
+ .Fechar
+}
+
+priv fn executar(args:[str])->u8 needs { Win, VideoWin, AudioWin32, BarraWin, MudancasArquivoWin, QuadroWin, AbcWin, MenuWin, McpWin, LinhagemWin, PacoteWin, RevisaoWin, TakeWin, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+ let mcp_filho = args.len() > 0 && args[0] == "--pulse-mcp-child"
+ let mcp_modo = ""
+ let porta_vista = false
+ let args_player:Vec<str> = []
+ let scan:u64 = if mcp_filho {1} else {0}
+ while scan < args.len() {
+    let arg = args[scan]
+    scan += 1
+    if arg == "--mcp" {
+       if mcp_filho || !mcp_modo.is_empty() {return 2}
+       mcp_modo = "stdio"
+    } else if arg == "--porta" {
+       if porta_vista || scan >= args.len() {return 2}
+       porta_vista = true
+       let porta = std.num.parse_u64(args[scan]) ?? std.u64.MAX
+       scan += 1
+       if porta > 65535 || porta == 47110 {return 2}
+       if porta > 0 {
+          if mcp_filho || !mcp_modo.is_empty() {return 2}
+          mcp_modo = "$porta"
+       }
+    } else {args_player.push(arg.clone())}
+ }
+ if !mcp_modo.is_empty() {return mcp_lancar(mcp_modo,args_player)}
+ executar_player(args_player,mcp_filho,porta_vista)?
+}
+
+@derive(Copy)
+priv struct MedicaoPlayer {fim:f64=0.0, quadros:u64=0}
+
+priv fn medicao_iniciar(mut medida:MedicaoPlayer,inicio:f64,segundos:f64)->bool {
+ if medida.fim!=0.0 {return false}
+ medida.fim=inicio+segundos*1000.0
+ true
+}
+
+priv fn medicao_contar(mut medida:MedicaoPlayer,agora:f64) {
+ if agora<=medida.fim {medida.quadros+=1}
+}
+
+test "medicao da sequencia conserva prazo e contador entre shots" {
+ let medida=MedicaoPlayer {}
+ assert medicao_iniciar(mut medida,1000.0,10.0)
+ medicao_contar(mut medida,1000.0)
+ assert !medicao_iniciar(mut medida,3000.0,10.0)
+ medicao_contar(mut medida,3000.0)
+ assert !medicao_iniciar(mut medida,5000.0,10.0)
+ medicao_contar(mut medida,11000.0)
+ medicao_contar(mut medida,11001.0)
+ assert medida.fim==11000.0 && medida.quadros==3
+}
+
+priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { Win, VideoWin, AudioWin32, BarraWin, MudancasArquivoWin, QuadroWin, AbcWin, MenuWin, McpWin, LinhagemWin, PacoteWin, RevisaoWin, TakeWin, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+ if args.len()>0 && args[0]=="--ao-vivo-worker" {if mcp_ativo || args.len()!=2 {return 2};return ao_vivo_worker(args[1])}
+ if args.len()>0 && args[0]=="--revisao-worker" {if mcp_ativo {return 2};return revisao_worker(args)}
+ if args.len()>0 && args[0]=="--exportar" {if mcp_ativo {return 2};return exportar_cli(args)}
+ if args.len() > 0 && args[0] == "--mudancas" {
+    if mcp_ativo || args.len() != 4 {
+       std.sys.Stdio.eprintln("Uso: --mudancas APROVADA NOVA DESTINO.csv")
+       return 2
+    }
+    return varrer_mudancas(args[1],args[2],args[3])?
+ }
+ let s = novo()
+ let caminhos:Vec<str> = []
+ let grade=Takes {}
+ let corte=Corte {}
+ let emendas_job=EmendaJob {}
+ let cortar_cli=false
+ let luzes=MixerLuzes {}
+ let job_exportar=exportar_novo()
+ let job_download=DownloadJob {}
+ let legenda_cli=""
+ let faixa_sub:Option<u64> = .None
+ let faixa_som:Option<u64> = .None
+ let janela_oculta=false
+ let usar_prefs=!porta_vista && !mcp_ativo
+ let arquivo = ""
+ let foto = ""
+ let fs = fs_novo()
+ let camada_pedida = ""
+ let cor_exr = ExrCor {}
+ let tm_cli:Option<bool> = .None
+ let ocio_video_cli:Option<bool> = .None
+ let destino_sessao = ""
+ let salvar_cli = ""
+ let in_cli:Option<u64> = .None
+ let out_cli:Option<u64> = .None
+ let fonte_b = ""
+ let modo_b:u64 = 1
+ let modo_pedido = false
+ let diferenca_versao = false
+ let reserva = ""
+ let retomada:Option<(u64,u64,u64)> = .None
+ let relatorio = ""
+ let medir:f64 = 0.0
+ let pedido:Option<u64> = .None
+ let item:Option<u64> = .None
+ let pedido_alerta:Option<u64> = .None
+ let cli_idioma:Option<bool>=.None
+ let cli_caixa:Vec<f32>=[]
+ let cli_grao:Vec<f32>=[]
+ let cli_grao_b:Vec<f32>=[]
+ let i:u64 = 0
+ while i < args.len() {
+    let a = args[i]
+    i += 1
+    if a == "--mudo" {s.mudo = true}
+    else if a == "--diferenca-versao" {diferenca_versao = true}
+    else if a=="--sem-janela" {if !mcp_ativo {return 2};janela_oculta=true}
+    else if a == "--sequencia" {cortar_cli=true}
+    else if a == "--scopes" {s.scopes = true}
+    else if a == "--sem-ocio" {cor_exr.desligada=true}
+    else if a == "--hdr-tm" || a == "--sem-hdr-tm" {tm_cli=.Some(a == "--hdr-tm")}
+    else if a == "--ocio-video" || a == "--sem-ocio-video" {ocio_video_cli=.Some(a == "--ocio-video")}
+    else if a=="--pt" || a=="--en" {cli_idioma=.Some(a=="--en")}
+    else if a.starts_with("--") {
+       if i == args.len() {
+          std.sys.Stdio.eprintln("Falta o valor de $a.")
+          return 2
+       }
+       let v = args[i]
+       i += 1
+       if a == "--quadro" {
+          let ordinal = std.num.parse_u64(v) ?? std.u64.MAX
+          if ordinal == std.u64.MAX {return 2}
+          pedido = .Some(ordinal)
+       }
+       else if a == "--relatorio" {
+          if v.is_empty() || !relatorio.is_empty() {return 2}
+          relatorio = v.clone()
+       }
+       else if a == "--item" || a == "--abrir-alerta" {
+          let ordinal = std.num.parse_u64(v) ?? 0
+          if ordinal == 0 {return 2}
+          if a == "--item" {item = .Some(ordinal-1)} else {pedido_alerta = .Some(ordinal-1)}
+       }
+       else if a == "--alertas" {
+          if !s.alertas.is_empty() {
+             std.sys.Stdio.eprintln("Informe --alertas uma única vez.")
+             return 2
+          }
+          s.alertas = ler_alertas(v)
+          if s.alertas.is_empty() {
+             std.sys.Stdio.eprintln("Use --alertas com ordinais inteiros positivos, separados por vírgulas e em ordem crescente, como 1,5,11.")
+             return 2
+          }
+       }
+       else if a=="--mexeu" || a=="--grao" || a=="--grao-b" {
+           let caixa=medida_cli(v)
+           if caixa.is_empty() {std.sys.Stdio.eprintln("Região inválida. Use x,y,largura,altura em frações da imagem.");return 2}
+           if a=="--mexeu" {cli_caixa=move caixa}
+           else if a=="--grao" {cli_grao=move caixa}
+           else {cli_grao_b=move caixa}
+       }
+       else if a == "--comparar" {fonte_b = v.clone()}
+       else if a == "--modo-comparacao" {
+          modo_b = comparacao_modo(v)
+          if modo_b == 0 {return 2}
+          modo_pedido = true
+       }
+       else if a == "--camada" {camada_pedida = v.clone()}
+       else if a == "--ocio" {cor_exr.config = v.clone()}
+       else if a == "--entrada" {cor_exr.entrada = v.clone()}
+       else if a == "--display" {cor_exr.display = v.clone()}
+       else if a == "--view" {cor_exr.view = v.clone()}
+       else if a == "--look" {cor_exr.look = v.clone()}
+       else if a == "--salvar-sessao" {if !eh_sessao(v) {return 2}; salvar_cli=v.clone()}
+       else if a == "--in" || a == "--out" {
+          let .Some(q) = fila_decimal(v) else {return 2}
+          if a=="--in" {in_cli=.Some(q)} else {out_cli=.Some(q)}
+       }
+       else if a == "--captura" {foto = v.clone()}
+       else if a == "--medir" {medir = std.num.parse_f64(v) ?? 0.0; if medir <= 0.0 || !std.f64.is_finite(medir) {return 2}}
+       else if a == "--exposicao" {s.stops = std.num.parse_f64(v) ?? 999.0; if !std.f64.is_finite(s.stops) || std.f64.abs(s.stops) > 100.0 {return 2}}
+       else if a == "--canal" {s.canal = indice_canal(std.text.ascii_upper_str(v))}
+       else if a == "--legenda" {legenda_cli=v.clone()}
+       else if a == "--faixa-audio" {faixa_som=fila_decimal(v);if faixa_som is .None {return 2}}
+       else if a == "--faixa-legenda" {faixa_sub=fila_decimal(v);if faixa_sub is .None {return 2}}
+       else if a == "--diag" {s.diag=diag_nome(v)}
+       else if a == "--volume" {s.volume=std.num.parse_u64(v) ?? 101;if s.volume>100 {return 2}}
+       else if a=="--porta" && v=="0" {usar_prefs=false}
+       else {return 2}
+    } else {caminhos.push(a.clone())}
+ }
+ s.hdr_tm=tm_cli ?? s.hdr_tm
+ s.ocio_video=ocio_video_cli ?? s.ocio_video
+ if !caminhos.is_empty() {arquivo = caminhos[0].clone()}
+ if arquivo.is_empty() && (faixa_som is .Some(_) || faixa_sub is .Some(_)) {return 2}
+ if cortar_cli {
+    if caminhos.is_empty() || !relatorio.is_empty() || !fonte_b.is_empty() || !s.alertas.is_empty() {return 2}
+    corte=ordenar_corte(caminhos)
+    if corte.arquivos.is_empty() {return 2}
+    arquivo=corte.arquivos[0].clone()
+ } else if caminhos.len() > 1 {
+    if !relatorio.is_empty() || !fonte_b.is_empty() || !s.alertas.is_empty() || indice_fila(arquivo) {
+       std.sys.Stdio.eprintln("Use a grade de takes separada do relatório, dos alertas e da comparação A/B.")
+       return 2
+    }
+    match takes_abrir(caminhos) {
+       .Ok(aberta) => {grade = move aberta}
+       .Err(aviso) => {std.sys.Stdio.eprintln(aviso); return 2}
+    }
+ }
+ if indice_fila(arquivo) && relatorio.is_empty() {
+    relatorio = arquivo
+    arquivo = ""
+ }
+ if relatorio.is_empty() && (item is .Some(_) || pedido_alerta is .Some(_)) {
+    std.sys.Stdio.eprintln("--item e --abrir-alerta exigem um relatório.")
+    return 2
+ }
+ if !relatorio.is_empty() && (!arquivo.is_empty() || !fonte_b.is_empty() || !s.alertas.is_empty() || pedido is .Some(_) || medir > 0.0) {
+    std.sys.Stdio.eprintln("O relatório fornece os vídeos e os alertas do shot.")
+    return 2
+ }
+ if (modo_pedido || diferenca_versao) && (!relatorio.is_empty() || !s.alertas.is_empty()) {return 2}
+ if modo_pedido && (arquivo.is_empty() || fonte_b.is_empty()) {return 2}
+ if !s.alertas.is_empty() && (arquivo.is_empty() || !arquivo_serie(arquivo) || video_is_exr(arquivo)) {
+    std.sys.Stdio.eprintln("--alertas exige um arquivo de vídeo presente.")
+    return 2
+ }
+ let captura = !foto.is_empty()
+ if mcp_ativo && (captura || medir>0.0 || !relatorio.is_empty() || !s.alertas.is_empty() || !salvar_cli.is_empty()) {return 2}
+ // Hidden sessions are silent unless an explicit isolated test sink is requested.
+ let privado=!(std.os.env("PULSE_AUDIO_PCM") ?? "").is_empty() || (std.os.env("PULSE_AUDIO_ZERO") ?? "")=="1"
+ let trace_av=(std.os.env("PULSE_TRACE_AV") ?? "")=="1"
+ if janela_oculta && !privado {s.mudo=true}
+ let rota=render_rota(std.os.env("PULSE_RENDER") ?? "",!janela_oculta && !captura && medir==0.0)
+ let render=RenderPulse {rota}
+ defer {if rota!=0 {Win.fechar_gpu()}}
+ let metricas=(std.os.env("PULSE_METRICAS") ?? "")=="1"
+ let dispositivo_pendente=rota!=0
+ let total_gpu:u64=0
+ let total_hits:u64=0
+ let ultimo_ms:f64=0.0
+ let intervalos:Vec<u64>=[]
+ let mudo_cli=s.mudo
+ let perfil=if usar_prefs && !janela_oculta && !captura && medir==0.0 {arquivo_prefs()} else {""}
+ let prefs=ler_prefs(perfil)
+ let cor_vem_prefs=false
+ if cor_exr.config.is_empty() && cor_exr.entrada.is_empty() && cor_exr.display.is_empty() &&
+    cor_exr.view.is_empty() && cor_exr.look.is_empty() && !cor_exr.desligada && prefs.cor_ocio is .Some(c) {
+    cor_exr=ExrCor {config:texto_opcao(c.config),entrada:texto_opcao(c.entrada),display:texto_opcao(c.display),
+        view:texto_opcao(c.view),look:texto_opcao(c.look),desligada:c.desligada}
+    cor_vem_prefs=true
+ }
+ let prefs_path=if relatorio.is_empty() && s.alertas.is_empty() {perfil.clone()} else {""}
+ s.idioma_en=cli_idioma ?? idioma_ingles(prefs.idioma)
+ if !prefs_path.is_empty() {
+    s.mudo=prefs.mudo || mudo_cli
+    s.em_quadros=prefs.em_quadros
+    s.leve=prefs.leve
+    s.decodificador=prefs.decodificador.clone()
+    if s.volume==100 {s.volume=std.num.min(100,prefs.volume)}
+ }
+ let lista_raiz=if mcp_ativo {checklist_raiz(arquivo_prefs())} else {checklist_raiz(prefs_path)}
+ let inicial=geometria_player(prefs,!prefs_path.is_empty())
+ let j = Win.criar(16,c"STATIC",c"Pulse",2147483904,inicial.x,inicial.y,inicial.w,inicial.h,0,0,0,0)
+ if j == 0 {return 1}
+ let w=inicial.w
+ let h=inicial.h
+ if !janela_oculta && !captura && medir == 0.0 && s.alertas.is_empty() && relatorio.is_empty() {let _ = Win.exibir(j,5)}
+ let msg:Vec<u64> = Vec.filled(6,0)
+ let rect:Vec<i32> = Vec.filled(4,0)
+ let contagem:Vec<i64> = [0]
+ let ticks_por_ms = if Win.frequencia(mut contagem) != 0 {contagem[0].to_f64()/1000.0} else {0.0}
+ let timer:Vec<u64> = [Win.criar_timer(0,0,2,0x00100002)]
+ let prazo:Vec<i64> = [0]
+ let destino:u64 = 0
+ let bmp_destino:u64 = 0
+ let ant_destino:u64 = 0
+ if medir > 0.0 && !captura {
+    Win.area(j,mut rect)
+    if rect[2] > 0 && rect[3] > 0 {w = rect[2]; h = rect[3]}
+    let dc = Win.dc(j)
+    destino = Win.memoria(dc)
+    bmp_destino = Win.bitmap(dc,w,h)
+    ant_destino = Win.escolher(destino,bmp_destino)
+    Win.liberar(j,dc)
+    if destino == 0 || bmp_destino == 0 || ant_destino == 0 {
+       if bmp_destino != 0 {Win.apagar(bmp_destino)}
+       if destino != 0 {Win.limpar(destino)}
+       if timer[0] != 0 {Win.fechar_handle(timer[0])}
+       Win.destruir(j)
+       return 1
+    }
+ }
+ let mcp=mcp_entrada(mcp_ativo)
+ let mcp_confirmar=false
+ let sessao_mcp:Option<Sessao>=.None
+ let capturar_mcp=false
+ let sair = false
+ let erro:u8 = 0
+ let fila = fila_nova()
+ let tela_fila = !relatorio.is_empty()
+ let carregar_fila = tela_fila
+ let da_fila = false
+ let medida=MedicaoPlayer {}
+ while !sair {
+ while !sair && !tela_fila {
+   s.estab=Estab {}
+   let doc = Sessao {}
+   let caneta = Caneta {}
+   let restaurar = eh_sessao(arquivo)
+   destino_sessao = ""
+   if restaurar {
+      let fornecida:Option<Sessao>=if sessao_mcp is .Some(d) {.Some(d.clone())} else {carregar_sessao(arquivo)}
+      sessao_mcp=.None
+      let .Some(dados) = fornecida else {std.sys.Stdio.eprintln("Sessão inválida ou ilegível.");erro=2;break}
+      if arquivo.ends_with(".pulse.json") {destino_sessao=arquivo.clone()}
+      doc=move dados
+      arquivo=doc.arquivo.clone()
+      if pedido is .None {pedido=.Some(doc.quadro)}
+      s.canal=indice_canal(doc.vista.canal)
+      s.stops=doc.vista.exposicao
+      s.hdr_tm=tm_cli ?? doc.vista.hdr_tm
+      s.ocio_video=ocio_video_cli ?? doc.vista.ocio_video
+      camada_pedida=doc.vista.camada.clone()
+      if doc.cor is .Some(c) {
+          cor_vem_prefs=false
+          cor_exr=ExrCor {config:texto_opcao(c.config),entrada:texto_opcao(c.entrada),display:texto_opcao(c.display),
+            view:texto_opcao(c.view),look:texto_opcao(c.look),desligada:c.desligada || cor_exr.desligada}
+      }
+      if doc.comparacao is .Some(par) {
+         fonte_b=par.caminho.clone()
+         modo_b=modo_salvo(par.modo)
+         s.cortina=par.cortina
+      }
+   }
+   let nome_abs=if arquivo.is_empty() || prefs_path.is_empty() {""} else {caminho_inteiro(arquivo)}
+   let eh_abc=abc_caminho(arquivo)
+   let cena=if eh_abc {abc_abrir(arquivo)} else {abc_vazia()}
+   let seq:Vec<str> = if eh_abc {[]} else {serie(arquivo)}
+   if destino_sessao.is_empty() {destino_sessao=if seq.is_empty() {"${arquivo}.pulse.json"} else {"${seq[0]}.pulse.json"}}
+   let exr_a = video_is_exr(arquivo)
+   if exr_a && seq.is_empty() && partes_serie(std.path.file_name_view_in(.Windows,arquivo) ?? "") is .Some(_) {
+      seq.push(arquivo.clone())
+   }
+   let meta_a = ExrInfo {}
+   let partes = arquivo.replace("\\","/").split("/")
+   let base_nome = if partes.is_empty() {""} else {partes[partes.len()-1].clone()}
+   let nome_base = if da_fila {"Esc · Voltar à fila   |   $base_nome"} else {base_nome}
+   let iw:i32 = 0
+   let ih:i32 = 0
+   s.total = 0
+   s.quadro = 0
+   s.ini = 0
+   s.tocando = false
+   let inf = video_empty()
+   let codec_entrega=""
+   let bits_entrega=8u64
+   let revisao = da_fila || !s.alertas.is_empty()
+   let menu = ContextoMenu {}
+   let ocio=OcioCatalogo {}
+   let ocio_job=legenda_job()
+   let ocio_pendente:Option<ExrCor>=.None
+   let menu_extras:u64 = MENU_MONITOR | (if eh_abc {MENU_CAMERA} else if exr_a {MENU_EXPORTAR} else {
+        MENU_PASTA | MENU_LEGENDA | MENU_EXPORTAR | (if grade.celulas.len()>=2 {MENU_TAKES} else {0})
+   })
+   if eh_abc {
+      if revisao {erro=2;break}
+      s.fps=cena.fps
+      s.total=cena.total
+      let ordinal=pedido ?? 1
+      if ordinal>0 {s.quadro=ordinal-1}
+      if (s.total==0 && captura) || (s.total>0 && s.quadro>=s.total) {erro=1;break}
+   } else if !arquivo.is_empty() {
+      if exr_a {
+         meta_a = exr_sondar(arquivo,cor_exr)
+         if !meta_a.erro.is_empty() && cor_vem_prefs {
+            cor_exr=ExrCor {}
+            cor_vem_prefs=false
+            meta_a=exr_sondar(arquivo,cor_exr)
+         }
+         if !meta_a.erro.is_empty() {
+            std.sys.Stdio.eprintln(meta_a.erro)
+            erro = 1
+            break
+         }
+         inf = exr_video(meta_a)
+      } else {
+         let meta_video=sondar_metadata(arquivo)
+         inf=meta_video.info
+         codec_entrega=meta_video.codec.clone()
+         bits_entrega=meta_video.bits
+      }
+      if da_fila || !s.alertas.is_empty() {
+        if inf.imagem {
+           std.sys.Stdio.eprintln("--alertas exige um arquivo de vídeo presente.")
+           erro = 2
+           break
+        }
+        // Rate metadata alone does not establish ordinal-to-timestamp identity.
+        inf.exato = false
+      }
+      iw = inf.w
+      ih = inf.h
+      s.fps = if !seq.is_empty() {24.0} else if inf.fps > 0.0 {inf.fps} else {24.0}
+      s.total = if seq.is_empty() {inf.total} else {seq.len()}
+      if iw <= 0 || ih <= 0 || iw > 32768 || ih > 32768 || s.total == 0 {
+        if !s.alertas.is_empty() {std.sys.Stdio.eprintln("Não foi possível ler o vídeo de --alertas.")}
+        erro = 1
+        break
+      }
+      let ordinal = pedido ?? 0
+      if retomada is .Some((numero,_,_)) {
+        s.quadro = fonte_indice(seq,s.total,numero)
+      } else if !s.alertas.is_empty() {
+        let .Some(quadro) = quadro_inicial_alertas(s.alertas,pedido,s.total) else {
+           std.sys.Stdio.eprintln("Os ordinais de --alertas e --quadro devem estar entre 1 e ${s.total}.")
+           erro = 2
+           break
+        }
+        s.quadro = quadro
+      } else if !seq.is_empty() {
+        if ordinal > 0 {s.quadro = s.total}
+        for k in 0..seq.len() {
+          if (ordinal == 0 && numero_serie(seq[k]) == numero_serie(arquivo)) || (ordinal > 0 && numero_serie(seq[k]) == ordinal) {s.quadro = k}
+        }
+      } else if ordinal > 0 {s.quadro = ordinal - 1}
+      if corte.arquivos.is_empty() && !revisao && !restaurar && retomada is .None && pedido is .None && seq.is_empty() && !nome_abs.is_empty() {
+         let pos=posicao_prefs(prefs,nome_abs)
+         if pos<s.total {s.quadro=pos}
+      }
+      if s.quadro >= s.total {erro = 1; break}
+   } else if captura || medir > 0.0 {erro = 1; break}
+   pedido = .None
+   s.fim = if s.total > 0 {s.total-1} else {0}
+   if retomada is .Some((_,ini,fim)) {
+      let (entrada,saida) = memoria_faixa_retomada(s.total,ini,fim)
+      s.ini = entrada
+      s.fim = saida
+   }
+   if !corte.arquivos.is_empty() {
+      s.tocando=corte.continuar
+      corte.continuar=false
+   }
+   let midia_notas=if revisao || eh_abc || s.total==0 {""} else {caminho_inteiro(arquivo)}
+   let chave_lista=if midia_notas.is_empty() || seq.is_empty() {midia_notas.clone()} else {caminho_inteiro(seq[0])}
+   checklist_sincronizar(mut s.checklist,chave_lista,lista_raiz)
+   let entrega:Option<EntregaVerificada>=if s.total==0 || eh_abc {.None} else {entrega_arquivo(caminho_inteiro(arquivo),seq,inf,s.fps,codec_entrega,bits_entrega)}
+   s.checklist.qc.entrega=entrega_checklist(entrega)
+   let (versao_qc,versoes_lista):(Option<str>,Vec<str>)=if s.total==0 || eh_abc || !mcp_ativo {(.None,[])} else {versoes_qc(arquivo)}
+   s.notas=if midia_notas.is_empty() {NotasCliente {}} else {notas_carregar(midia_notas,seq,s.total)}
+   s.ficha=FichaGeracao {}
+   let iniciando = retomada is .None
+   retomada = .None
+   let camada_a = exr_camada(meta_a.camadas,camada_pedida)
+   let camada = if exr_a {meta_a.camadas[camada_a].clone()} else {camada_pedida.clone()}
+   luzes=luzes_grupos(meta_a.camadas,luzes)
+   let mix=luzes_pedido(luzes,camada)
+   let sonda=SondaExr {}
+   let registro=RegistroWorker {}
+   let cripto=CriptoExr {}
+   if restaurar && s.total>0 {
+      if doc.entrada is .Some(q) {s.ini=fonte_indice(seq,s.total,q)}
+      if doc.saida is .Some(q) {s.fim=fonte_indice(seq,s.total,q)}
+   }
+   if s.total>0 {
+      if in_cli is .Some(q) {s.ini=fonte_indice(seq,s.total,q)}
+      if out_cli is .Some(q) {s.fim=fonte_indice(seq,s.total,q)}
+      if s.ini>s.fim {erro=2;break}
+   }
+   in_cli=.None
+   out_cli=.None
+   let fim_stream:u64 = 0
+   let circular_exr=false
+   let pixels:Vec<u8> = Vec.filled(iw.to_u64()*ih.to_u64()*4,0)
+   let cache_previa = Map.new<u64,Vec<u8>>()
+   let orcamento_previa:u64=0
+   let revisar_ram:f64=0.0
+   let recebido:u64 = std.u64.MAX
+   let decodificado:u64 = std.u64.MAX
+   let stream:u64 = 0
+   let proxy_w:i32=0
+   let proxy_h:i32=0
+   let modo_decoder=s.decodificador.clone()
+   let gpu_disponivel=true
+   let stream_gpu=false
+   let video_parcial=VideoParcial {}
+   let video_indice=VideoIndice {}
+   let stream_indexado=false
+   let video_volta=VideoVolta {}
+   let ref_b = Comparacao {info:video_empty()}
+   let ant_b = Comparacao {info:video_empty()}
+   let temporal=Comparacao {info:video_empty()}
+   let aviso_b = ""
+   if !fonte_b.is_empty() {
+     let ib = info_comparacao(fonte_b,cor_exr)
+     if revisao {
+       if !referencia_alertas_compativel(inf,ib) {
+          std.sys.Stdio.eprintln("--comparar com --alertas exige dois vídeos com as mesmas dimensões, contagem de quadros e FPS.")
+          erro = 2
+          break
+       }
+       ib.exato = false
+     }
+     ref_b = comparacao_abrir(fonte_b,ib)
+     if ref_b.total == 0 || s.total == 0 {erro = 1; break}
+     if iniciando {s.modo = if revisao {1} else {modo_b}}
+     if restaurar {if doc.comparacao is .Some(par) {if !par.ligada {s.modo=0}}}
+   }
+   let ao_vivo=if exr_a && !revisao && !captura && medir==0.0 {ao_vivo_iniciar(arquivo)} else {AoVivo {pronto:true}}
+   let prazo_inicial_exr=agora_ms(mut contagem,ticks_por_ms)+2000.0
+   if s.gesto_qc.tipo!=0 {s.gesto_qc=GestoQc {};Win.soltar()}
+   let curvas=Curvas {}
+   let analise_exr_fila=AnaliseExrFila {}
+   let analise_ate:u64=0
+   let grao_exr=GraoExr {}
+   if !revisao && !eh_abc {
+      curvas.caixa=cli_caixa.clone()
+      curvas.reg_a=cli_grao.clone()
+      curvas.reg_b=if cli_grao_b.is_empty() {cli_grao.clone()} else {cli_grao_b.clone()}
+      if !curvas.caixa.is_empty() && ref_b.total==0 {
+          let anterior=versao_vizinha(arquivo,false)
+          if !anterior.is_empty() {
+             ref_b=comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+             if ref_b.total>0 {fonte_b=anterior.clone()}
+          }
+      }
+   }
+   let rev=revisao_nova()
+   let qc_rodando=s.qc_ativo && !s.leve && !s.proxy
+   rev.cor=revisao_copiar_cor(cor_exr)
+   if qc_rodando && !revisao && !eh_abc && s.total>0 && !captura && medir==0.0 {
+      revisao_qc_iniciar(mut rev,arquivo,s.total,camada)
+   }
+   if !revisao && diferenca_versao {
+     let anterior = versao_vizinha(arquivo,false)
+     ant_b = comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+   }
+   if !janela_oculta && !captura && medir == 0.0 && !s.alertas.is_empty() && !da_fila {let _ = Win.exibir(j,5)}
+   let audio:u64 = 0
+   let som_ordinal:u64=std.u64.MAX
+   let sujo = true
+   let trocar = false
+   let proximo:f64 = 0.0
+   let fonte_com_faixas=!exr_a && !eh_abc && seq.is_empty() && !arquivo.is_empty()
+   let externa=if !fonte_com_faixas || revisao {""} else if legenda_cli.is_empty() || legenda_cli=="off" {legenda_externa(arquivo)} else {legenda_cli.clone()}
+   let faixas=if fonte_com_faixas {faixas_novo(arquivo,externa)} else {FaixasPlayer {}}
+   s.subtitulo=""
+   if faixa_som is .Some(faixa) {
+      if !faixas_audio_selecionar(mut faixas,mut audio,faixa) {erro=2;sair=true}
+   }
+   if !sair && faixa_sub is .Some(faixa) {
+      if !faixas_legenda_cli(mut faixas,arquivo,faixa) {erro=2;sair=true}
+      else if captura {
+         while faixas.job.ativo {
+            if !faixas_legenda_atualizar(mut faixas) {VideoWin.pausar(5)}
+         }
+         if faixas.embutida.is_empty() {erro=2;sair=true}
+      }
+   } else if !sair && fonte_com_faixas && !revisao && legenda_cli!="off" {
+      if faixas.tem_externa {let _=faixas_legenda_selecionar(mut faixas,arquivo,.Some(0))}
+      else if !legenda_cli.is_empty() {erro=2;sair=true}
+   }
+   faixa_som=.None
+   faixa_sub=.None
+   legenda_cli=""
+   let aviso_quadro=""
+   let fim_aviso:f64=0.0
+   while !sair && !trocar {
+     let descarte_tecla=false
+     let medir_gesto=false
+     if ao_vivo_receber(mut ao_vivo) is .Some(lote) {
+        let antes_total=s.total
+        if ao_vivo_aplicar(mut ao_vivo,mut s,mut seq,mut cache_previa,mut pixels,lote) {
+           analise_exr_fechar(mut analise_exr_fila)
+           analise_ate=0
+           grao_exr_invalidar(mut grao_exr)
+           fechar_video(stream)
+           stream=0
+           decodificado=std.u64.MAX
+           ao_vivo_limpar_medidas(mut curvas,mut rev,mut s,fonte_b)
+           if qc_rodando {
+              let alvo_qc=if seq.is_empty() {arquivo.clone()} else {seq[0].clone()}
+              revisao_qc_iniciar(mut rev,alvo_qc,s.total,camada)
+           }
+           if ao_vivo.exibido!=ao_vivo_chave(seq,s.quadro) || ao_vivo.sujos.contains(ao_vivo.exibido) {
+              recebido=std.u64.MAX
+           } else {recebido=s.quadro}
+           ref_b.quadro=std.u64.MAX
+           ant_b.quadro=std.u64.MAX
+           temporal.quadro=std.u64.MAX
+           sonda_limpar(mut sonda)
+           cripto.quadro=std.u64.MAX
+           if s.total>antes_total {
+              aviso_quadro="${s.total-antes_total} quadro(s) novo(s)"
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+2500.0
+           }
+           sujo=true
+        }
+     }
+     let cor_alterada = false
+     let leve_antes=s.leve
+     let volume_antes=s.volume
+     let camada_anterior = camada_a
+     let exposicao_anterior = s.stops
+     let canal_anterior = s.canal
+     let tm_anterior = s.hdr_tm
+     let ocio_video_anterior = s.ocio_video
+     let antes = s.quadro
+     let marcha = s.marcha
+     let tocava = s.tocando
+     while Win.ler(mut msg,0,0,0,1) != 0 {
+        let id = msg[1] & 4294967295
+        if id == 16 || id == 18 {sair = true; break}
+        if janela_oculta || captura || medir>0.0 {
+           if id==15 {Win.validar(j,0)} else {let _=Win.despachar(msg)}
+           continue
+        }
+        let tecla_msg = id==256 || id==260
+        if s.checklist.editar && s.checklist.aberto && !s.visor.ajuda && !menu.aberto {
+           if id==258 {checklist_digitar(mut s.checklist,msg[2].to_u16());sujo=true;continue}
+           if tecla_msg && msg[2]!=112 {
+              if msg[2]==27 {s.checklist.editar=false;sujo=true}
+              else {let _=Win.traduzir(msg)}
+              continue
+           }
+        }
+        let area_menu = visor_area(w,h,s.cinema,s.scopes)
+        let abrir_menu_tecla = tecla_msg && (msg[2]==93 || (msg[2]==121 && Win.tecla(16)<0))
+        if !revisao && (abrir_menu_tecla || id==517) {
+           let x=if abrir_menu_tecla {area_menu.x+24} else {visor_coord(msg[3])}
+           let y=if abrir_menu_tecla {area_menu.y+24} else {visor_coord(msg[3]>>16)}
+           if visor_dentro(area_menu,x,y) {
+              if s.visor.arrasto!=0 || caneta.ativa {Win.soltar()}
+              s.visor.arrasto=0
+              caneta.ativa=false
+              s.visor.ajuda=false
+              menu=ContextoMenu {aberto:true,x,y,foco:if abrir_menu_tecla {0} else {-1}}
+              if !abrir_menu_tecla && recebido!=std.u64.MAX && iw>0 && ih>0 {
+                 let r=visor_centro(area_menu,visor_escala(area_menu,iw,ih)*s.zoom,iw,ih,s.visor.pan_x,s.visor.pan_y)
+                 menu.pixel=if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,recebido)) is .Some(v) {
+                    menu_pixel(r,iw,ih,v.view_of(),x,y)
+                 } else if proxy_w>0 {
+                    let full=video_quadro_full(arquivo,recebido,s.fps,inf)
+                    menu_pixel(r,iw,ih,full,x,y)
+                 } else {menu_pixel(r,iw,ih,pixels,x,y)}
+              }
+              sujo=true
+              continue
+           } else if menu.aberto {
+              menu.aberto=false
+              sujo=true
+              continue
+           }
+        }
+        let escolha:u64=0
+        if menu.aberto && (id==8 || id==28 && msg[2]==0 || id==563) {menu.aberto=false;sujo=true}
+        if menu.aberto && (tecla_msg || id>=512 && id<=522 || id==675) {
+           let dados=menu_dados(s,meta_a,camada_a,exr_a,revisao,ref_b.total,recebido,arquivo,menu,menu_extras,inf,!rev.origem.is_empty(),cor_exr.desligada)
+           let itens=menu_itens_ociosos(menu.pagina,s,dados,meta_a.camadas,fs,faixas,ocio,ocio_job.ativo)
+           if tecla_msg {
+              escolha=if msg[2]==112 {menu.aberto=false;112} else {menu_tecla(mut menu,itens,area_menu,msg[2])}
+           } else {
+              let ponto:Vec<i32>=[visor_coord(msg[3]),visor_coord(msg[3]>>16)]
+              if id==522 {Win.ponto_cliente(j,mut ponto)}
+              escolha=menu_mouse(mut menu,itens,area_menu,id,ponto[0],ponto[1],visor_coord(msg[2]>>16))
+           }
+           sujo=true
+           if menu.pagina==MENU_COR && (dados.exr || dados.video) && ocio.config.is_empty() && ocio.erro.is_empty() && !ocio_job.ativo {
+              if !ocio_pedir(mut ocio_job,cor_exr) {ocio.erro=traduz(s.idioma_en,"OCIO indisponível","OCIO unavailable")}
+           }
+           if escolha==0 {continue}
+        }
+        if escolha==MENU_CANCELAR_DOWNLOAD {continue}
+        let baixar_peca=download_peca(escolha)
+        if !baixar_peca.is_empty() {
+           aviso_quadro=download_iniciar(mut job_download,baixar_peca,s.idioma_en)
+           fim_aviso=agora_ms(mut contagem,ticks_por_ms)+7000.0
+           continue
+        }
+        if escolha==MENU_FS_LIMPAR {
+           fs_limpar(mut fs)
+           sujo=true
+           continue
+        }
+        if escolha==MENU_EXPORTAR_REVISAO {
+           match revisao_exportar("",arquivo,seq,inf,s,doc,camada,cor_exr,mix,std.u64.MAX) {
+              .Ok(saida)=>{
+                 let pasta=saida.pasta
+                 aviso_quadro=traduz(s.idioma_en,"Revisão exportada em $pasta","Review exported to $pasta")
+              },
+              .Err(msg)=>{aviso_quadro=msg.clone()},
+           }
+           fim_aviso=agora_ms(mut contagem,ticks_por_ms)+5500.0
+           sujo=true
+           continue
+        }
+        let predefinicao=menu_preset(escolha)
+        if !predefinicao.is_empty() {escolha=MENU_CTRL+MENU_SHIFT+65}
+        if escolha==MENU_IDIOMA_PT || escolha==MENU_IDIOMA_EN {
+           s.idioma_en=escolha==MENU_IDIOMA_EN
+           continue
+        }
+        if escolha==MENU_OCIO_TENTAR || escolha==MENU_OCIO_PADRAO || escolha>=MENU_OCIO_ITEM_0 {
+           if !ocio_job.ativo {
+              ocio_pendente=ocio_proposta(ocio,cor_exr,escolha)
+              let pedido=ocio_pendente ?? cor_exr.clone()
+              if !ocio_pedir(mut ocio_job,pedido) {
+                 ocio_pendente=.None
+                 aviso_quadro=traduz(s.idioma_en,"OCIO indisponível","OCIO unavailable")
+                 fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+              }
+           }
+           continue
+        }
+        if escolha>=MENU_SUB_0 || escolha==MENU_SUB_OFF {
+           let faixa:Option<u64>=if escolha==MENU_SUB_OFF {.None} else {.Some(escolha-MENU_SUB_0)}
+           if !faixas_legenda_selecionar(mut faixas,arquivo,faixa) {
+              aviso_quadro=traduz(s.idioma_en,"Não foi possível ativar a legenda","Could not enable subtitles")
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+           } else {s.subtitulo=""}
+           continue
+        }
+        if escolha>=MENU_AUDIO_0 {
+           if !faixas_audio_selecionar(mut faixas,mut audio,escolha-MENU_AUDIO_0) {
+              aviso_quadro=traduz(s.idioma_en,"Não foi possível trocar a faixa de áudio","Could not switch audio tracks")
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+           }
+           continue
+        }
+        if escolha==MENU_HDR_TM {s.hdr_tm=!s.hdr_tm;continue}
+        if escolha==MENU_OCIO_VIDEO {s.ocio_video=!s.ocio_video;continue}
+        if menu_desempenho(mut s,escolha) {continue}
+        if escolha>=MENU_EXPOSICAO_ZERO && escolha<MENU_CANAL_0 {
+           if escolha==MENU_EXPOSICAO_ZERO {s.stops=0.0}
+           else {
+              let texto=if escolha==MENU_COPIAR_PIXEL {menu.pixel.clone()} else {
+                 caminho_inteiro(if seq.is_empty() {arquivo.clone()} else {seq[s.quadro].clone()})
+              }
+              aviso_quadro=if escolha==MENU_REVELAR {
+                 if menu_revelar(j,texto) {""} else {traduz(s.idioma_en,"RustyFiles indisponível • $texto","RustyFiles unavailable • $texto")}
+              } else if menu_copiar_texto(j,texto) {traduz(s.idioma_en,"Copiado","Copied")} else {traduz(s.idioma_en,"Não foi possível copiar","Could not copy")}
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+           }
+           continue
+        }
+        if escolha>=MENU_CANAL_0 && escolha<MENU_B_0 {s.canal=escolha-MENU_CANAL_0;continue}
+        if escolha>=MENU_B_0 && escolha<MENU_CAMADA_0 {
+           let modo=escolha-MENU_B_0
+           diferenca_versao=false
+           if fs.ativo>0 {
+              if modo==0 {fs.ativo=0}
+              else {fs.modo=match modo {1=>FS_CORTINA,2=>FS_SO_B,3=>FS_DIFERENCA,_=>FS_LADO}}
+              s.modo=0
+           } else {
+              s.modo=modo
+              if modo>0 {modo_b=modo}
+           }
+           continue
+        }
+        if escolha>=MENU_CAMADA_0 {camada_a=escolha-MENU_CAMADA_0;continue}
+        if escolha==MENU_FECHAR_B {
+           revisao_fechar(mut rev,mut s)
+           revisao_fora_limpar(mut rev)
+           fechar_video(ref_b.stream)
+           ref_b=Comparacao {info:video_empty()}
+           fonte_b=""
+           s.modo=0
+           aviso_b=""
+           continue
+        }
+        if escolha==MENU_OCIO || escolha==MENU_SRGB {
+           let antes=cor_exr.desligada
+           let desligada=escolha==MENU_SRGB
+           if desligada!=antes || escolha==MENU_OCIO && meta_a.cor!="OCIO" {
+              cor_exr.desligada=desligada
+              let nova=exr_sondar(arquivo,cor_exr)
+              if nova.erro.is_empty() && (desligada || nova.cor=="OCIO") {
+                 camada_a=exr_camada(nova.camadas,camada)
+                 meta_a=move nova
+                 cor_alterada=true
+              } else {
+                 cor_exr.desligada=antes
+                 aviso_quadro=if nova.erro.is_empty() {traduz(s.idioma_en,"OCIO não disponível para este EXR","OCIO unavailable for this EXR")} else {nova.erro.clone()}
+                 fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+              }
+           }
+           continue
+        }
+        if escolha>0 && escolha<MENU_ABRIR || tecla_msg && escolha==0 {
+           let k=if escolha>0 {escolha&255} else {msg[2]}
+           let ctrl=if escolha>0 {(escolha&MENU_CTRL)!=0} else {Win.tecla(17)<0}
+           let alt=if escolha>0 {(escolha&MENU_ALT)!=0} else {Win.tecla(18)<0 || (id==260 && (msg[3]>>29)&1!=0)}
+           let shift=if escolha>0 {(escolha&MENU_SHIFT)!=0} else {Win.tecla(16)<0}
+           if s.visor.ajuda && k==27 {s.visor.ajuda=false;sujo=true;continue}
+           if fila_voltar(da_fila,k) {tela_fila = true; trocar = true; break}
+           if s.editar_numero && escolha==0 {
+              if k>=48 && k<=57 && s.digitos.len()<12 {s.digitos="${s.digitos}${k-48}"}
+              if k>=96 && k<=105 && s.digitos.len()<12 {s.digitos="${s.digitos}${k-96}"}
+              if k==8 && !s.digitos.is_empty() {s.digitos=s.digitos[0..s.digitos.len()-1].clone()}
+              if k==13 || k==27 {
+                  if k==13 && s.total>0 {
+                      if fila_decimal(s.digitos) is .Some(q) {s.quadro=fonte_indice(seq,s.total,q)}
+                  }
+                  s.editar_numero=false
+              }
+              sujo=true
+              continue
+           }
+           let repetiu = escolha==0 && ((msg[3]>>30)&1)!=0
+           if !midia_notas.is_empty() && !ctrl && !alt && !shift && !s.visor.ajuda && (k==48 || k==96) {
+              if !repetiu {
+                 checklist_ativar(mut s,!s.checklist.aberto)
+                 if s.checklist.aberto {ficha_fechar(mut s.ficha)}
+                 sujo=true
+              }
+              continue
+           }
+           if !s.visor.ajuda && !ctrl && !alt && s.checklist.aberto && (k==27 || k==113 || k==80) {
+              checklist_ativar(mut s,false)
+           }
+           if !revisao && !eh_abc && !s.visor.ajuda && !ctrl && !alt {
+              let acao=revisao_tecla(k,shift)
+              if k==27 && !rev.origem.is_empty() {
+                 if !rev.folha.is_empty() {revisao_folha_fechar(mut rev)}
+                 else {revisao_fechar(mut rev,mut s)}
+                 sujo=true
+                 continue
+              }
+              if !acao.is_empty() {
+                 if !repetiu {
+                    aviso_quadro=revisao_acao(mut rev,mut s,acao,arquivo,seq,inf,fonte_b,camada)
+                    fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+                    sujo=true
+                 }
+                 continue
+              }
+           }
+           if !midia_notas.is_empty() && !s.visor.ajuda && !ctrl && !alt {
+              if k==80 || (s.ficha.aberta && k==27) {
+                 if !repetiu {
+                    if s.ficha.aberta {ficha_fechar(mut s.ficha)}
+                    else {s.ficha.aberta=true}
+                    sujo=true
+                 }
+                 continue
+              }
+              if (shift && (k==65 || k==88)) || (!shift && k==78) {
+                 if !repetiu {
+                    if k==78 {aviso_quadro=notas_alternar(mut s.notas,s.quadro,versao_caminho(midia_notas),seq,s.total)}
+                    else {
+                       aviso_quadro=if seq.is_empty() {linhagem_veredito(midia_notas,k==65,"")}
+                                   else {linhagem_veredito(caminho_inteiro(seq[s.quadro]),k==65,"")}
+                    }
+                    fim_aviso=agora_ms(mut contagem,ticks_por_ms)+4200.0
+                    sujo=true
+                 }
+                 continue
+              }
+           }
+           if exr_a && !revisao && !ctrl && !alt && !s.visor.ajuda && shift && k==76 {
+              if !repetiu && !luzes.grupos.is_empty() {
+                 luzes.aberto=!luzes.aberto
+                 if luzes.aberto {camada_a=exr_camada(meta_a.camadas,luzes.base)}
+                 luzes_reencadrar(mut s)
+                 sujo=true
+              }
+              continue
+           }
+           if exr_a && !revisao && !ctrl && !alt && !s.visor.ajuda && k==75 {
+              if !repetiu {
+                 if shift && meta_a.criptos.len()>1 {
+                    cripto=CriptoExr {ligado:true,conjunto:(cripto.conjunto+1)%meta_a.criptos.len()}
+                 } else if !shift {cripto.ligado=!cripto.ligado}
+                 sujo=true
+              }
+              continue
+           }
+           if !revisao {
+              match takes_tecla(mut grade,k,!alt && !ctrl && !shift,!repetiu) {
+                 .Ignorar => {}
+                 .Consumida => {sujo=true;continue}
+                 .Descartar => {descarte_tecla=true;break}
+              }
+           }
+           if ctrl && !shift && !alt && (k==37 || k==39) && !corte.arquivos.is_empty() {
+              arquivo=passo_corte(mut corte,k==39,s.tocando)
+              trocar=true
+              break
+           }
+           if !revisao && shift && !ctrl && !alt && (k==33 || k==34) {
+              let vizinho=navegar_pasta(arquivo,k==34)
+              if !vizinho.is_empty() && sondar(vizinho).total>0 {
+                 takes_fechar_leitores(mut grade)
+                 grade=Takes {}
+                 corte=Corte {}
+                 arquivo=vizinho
+                 fonte_b=""
+                 s.modo=0
+                 reserva=""
+                 diferenca_versao=false
+                 fs.ativo=0
+                 camada_pedida=""
+                 trocar=true
+                 break
+              }
+              continue
+           }
+           if !revisao && !eh_abc && s.total>0 && !ctrl && !alt && !s.visor.ajuda && (k==72 || k==85) {
+              if !repetiu {
+                 if k==85 {contra_tecla(mut s.contra,shift)}
+                 else if !takes_visivel(grade) && fs.ativo==0 {
+                    let area=visor_area(w,h,s.cinema,s.scopes)
+                    area.w-=luzes_area(area,luzes).w
+                    let r=visor_centro(area,visor_escala(area,iw,ih)*s.zoom,iw,ih,s.visor.pan_x,s.visor.pan_y)
+                    if exr_a {
+                       let fonte=registro_exr_atual(arquivo,seq,recebido,camada,mix,iw,ih)
+                       estab_tecla_exr(mut s.estab,mut registro,fonte,recebido,r,s.visor.mouse_x,s.visor.mouse_y)
+                    } else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,recebido)) is .Some(v) {
+                       estab_tecla(mut s.estab,v.view_of(),iw,ih,recebido,r,s.visor.mouse_x,s.visor.mouse_y)
+                    } else if proxy_w>0 {
+                       let full=video_quadro_full(arquivo,recebido,s.fps,inf)
+                       estab_tecla(mut s.estab,full,iw,ih,recebido,r,s.visor.mouse_x,s.visor.mouse_y)
+                    } else {estab_tecla(mut s.estab,pixels,iw,ih,recebido,r,s.visor.mouse_x,s.visor.mouse_y)}
+                 }
+                 sujo=true
+              }
+              continue
+           }
+           if !ctrl && !alt && k==77 {mudo_cli=false}
+           if !ctrl && !alt && visor_tecla(mut s,k,shift,repetiu) {sujo=true;continue}
+           if eh_abc && !ctrl && !alt && k==67 {
+              if !repetiu {abc_proxima_camera(mut cena)}
+              sujo=true
+              continue
+           }
+           if eh_abc && !ctrl && k==70 {abc_enquadrar(mut cena);cena.vista=0;sujo=true;continue}
+           if !revisao && s.total>0 && !alt && !eh_abc {
+              let n = fonte_numero(seq,s.quadro)
+              if ctrl && shift && k==65 && !s.visor.ajuda {
+                 if !repetiu {
+                    s.tocando=false
+                    if audio!=0 {parar_audio(audio);audio=0}
+                    let raiz=std.os.env("PULSE_PACOTES") ?? ""
+                    let preset=if predefinicao.is_empty() {"livre"} else {predefinicao.clone()}
+                    if pacote_agente_preset(arquivo,seq,inf,s,doc,camada,cor_exr,mix,raiz,preset) is .Some((pasta,texto)) {
+                        aviso_quadro=if menu_copiar_texto(j,texto) {"Pacote criado • caminho copiado"} else {"Pacote em $pasta"}
+                    } else {aviso_quadro="Falha ao gerar o pacote. Confira a mídia e a pasta de saída."}
+                    fim_aviso=agora_ms(mut contagem,ticks_por_ms)+6000.0
+                    sujo=true
+                 }
+                 continue
+              }
+              if !ctrl && !shift && k==69 && !repetiu {
+                 if job_exportar.pronta {
+                    let de=fonte_numero(seq,s.ini)
+                    let ate=fonte_numero(seq,s.fim)
+                    let destino_mp4="${arquivo}_${de}-${ate}.mp4"
+                    if exr_a {let _=exportar_exr_iniciar_mix(mut job_exportar,arquivo,seq,s.ini,s.fim,inf,camada,s.stops,cor_exr,destino_mp4,mix)}
+                    else {let _=exportar_iniciar(mut job_exportar,arquivo,s.ini,s.fim,s.fps,destino_mp4)}
+                 }
+                 aviso_quadro=exportar_texto(job_exportar)
+                 fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+                 sujo=true
+                 continue
+              }
+              if !ctrl && !shift && k==89 && !exr_a && !repetiu {
+                 if faixas_legenda_alternar(mut faixas,arquivo) {sujo=true}
+                 continue
+              }
+              if ctrl && k==83 && !shift {
+                 if !repetiu {
+                    aviso_quadro=if salvar_estado(mut doc,destino_sessao,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b) {"Sessão salva"} else {"Erro ao salvar sessão"}
+                    fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+                 }
+                 sujo=true
+                 continue
+              }
+              if ctrl && k==77 {if !repetiu {marcar(mut doc,n)};sujo=true;continue}
+              if (ctrl && k==90) || k==46 {desfazer_pen(mut doc,n,k==46,caneta.trecho);sujo=true;continue}
+              if !ctrl && k==68 {
+                 if !repetiu {
+                    if shift {caneta.trecho=!caneta.trecho;caneta.ligada=true} else {caneta.ligada=!caneta.ligada}
+                    caneta.ativa=false
+                    s.tocando=false
+                 }
+                 sujo=true
+                 continue
+              }
+              if k==27 {caneta=Caneta {}}
+              if !shift && !ctrl {camada_a=exr_tecla(camada_a,meta_a.camadas.len(),k)}
+           }
+           if !da_fila && s.alertas.is_empty() && tecla_de_quadro(k,ctrl,alt,shift) {
+              if !repetiu {
+                 aviso_quadro = if recebido == std.u64.MAX {
+                    tecla_quadro(j,mut fs,k,ctrl,alt,shift,[],base_nome,seq,recebido,iw,ih,s,exr_a)
+                 } else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,recebido)) is .Some(v) {
+                    tecla_quadro(j,mut fs,k,ctrl,alt,shift,v.view_of(),base_nome,seq,recebido,iw,ih,s,exr_a)
+                 } else if proxy_w>0 {
+                    let full=video_quadro_full(arquivo,recebido,s.fps,inf)
+                    tecla_quadro(j,mut fs,k,ctrl,alt,shift,full,base_nome,seq,recebido,iw,ih,s,exr_a)
+                 } else {tecla_quadro(j,mut fs,k,ctrl,alt,shift,pixels,base_nome,seq,recebido,iw,ih,s,exr_a)}
+                 if alt && fs.ativo>0 {s.modo=0;diferenca_versao=false}
+                 fim_aviso = agora_ms(mut contagem,ticks_por_ms)+3000.0
+                 sujo = true
+              }
+              continue
+           }
+           if ctrl {continue}
+           let acao = if revisao || eh_abc || s.total == 0 {0} else {atalho_versao(k,shift,alt)}
+           if acao == 2 {
+              diferenca_versao = !diferenca_versao
+              if diferenca_versao && ant_b.total == 0 {
+                 let anterior = versao_vizinha(arquivo,false)
+                 ant_b = comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+              }
+           } else if acao > 0 {
+              let destino_versao_a = destino_versao(arquivo,reserva,acao)
+              if !destino_versao_a.is_empty() && sondar(destino_versao_a).total > 0 {
+                 reserva = arquivo.clone()
+                 arquivo = destino_versao_a.clone()
+                 retomada = .Some((fonte_numero(seq,s.quadro),s.ini,s.fim))
+                 trocar = true
+                 break
+              }
+           } else if k == 67 && !alt && !revisao && (fs.ativo>0 || ref_b.total==0) {
+              fs_tecla_c(mut fs,shift)
+           } else if k == 67 && ref_b.total > 0 {
+              if revisao {
+                 s.modo = if shift {(s.modo%3)+1} else if s.modo > 0 {0} else {1}
+              } else {
+                 s.modo = comparacao_tecla(modo_b,s.modo,shift)
+                 if s.modo > 0 {modo_b = s.modo}
+              }
+           } else if id == 256 || escolha>0 {
+              tecla(mut s,k)
+              if k==113 && s.leve {s.proxy=false}
+           }
+           else {let _ = Win.despachar(msg)}
+           sujo = true
+        }
+        else if id==563 || escolha==MENU_ABRIR || escolha==MENU_ABRIR_SESSAO || escolha==MENU_ABRIR_B {
+           let soltos:Vec<str> = if id==563 {abrir_soltos(msg[2])} else {[menu_abrir(j,escolha==MENU_ABRIR_SESSAO,s.idioma_en)]}
+           if soltos.is_empty() {continue}
+           if id==563 && !revisao && !eh_abc && s.total>0 && Win.tecla(17)<0 {
+              aviso_quadro=contra_soltar(mut s.contra,soltos)
+              if exr_a && recebido==s.quadro {
+                 let fonte=registro_exr_atual(arquivo,seq,s.quadro,camada,mix,iw,ih)
+                 curvas_contra_exr(mut curvas,s,mut registro,fonte,fonte_numero(seq,s.quadro))
+              }
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+              sujo=true
+              continue
+           }
+           let solto=soltos[0].clone()
+           if solto.is_empty() {continue}
+           if escolha==MENU_ABRIR_SESSAO && !eh_sessao(solto) {
+              aviso_quadro="Escolha uma sessão .pulse.json ou .rolo.json"
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+              continue
+           }
+           if soltos.len()==1 && !revisao && s.total > 0 && !indice_fila(solto) && (escolha==MENU_ABRIR_B || id==563 && Win.tecla(16)<0) {
+              let aberta_b = comparacao_abrir(solto,info_comparacao(solto,cor_exr))
+              if aberta_b.total > 0 {
+                 fechar_video(ref_b.stream)
+                 takes_fechar_leitores(mut grade)
+                 grade=Takes {}
+                 if eh_abc && cena.vista==0 {abc_proxima_camera(mut cena)}
+                 revisao_fechar(mut rev,mut s)
+                 revisao_fora_limpar(mut rev)
+                 ref_b = move aberta_b
+                 fonte_b = solto.clone()
+                 fs.ativo=0
+                 diferenca_versao=false
+                 modo_b = 1
+                 s.modo = 1
+                 s.cortina = 0.5
+                 aviso_b = ""
+              } else {aviso_b = "Não foi possível abrir a fonte B"}
+              sujo = true
+              continue
+           }
+           if escolha==MENU_ABRIR_B {
+              aviso_quadro="Escolha um arquivo de mídia para a fonte B"
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+              continue
+           }
+           if soltos.len()==1 && !indice_fila(solto) {
+              let valido=if eh_sessao(solto) {carregar_sessao(solto) is .Some(_)}
+                 else if abc_caminho(solto) {abc_abrir(solto).total>0}
+                 else if video_is_exr(solto) {exr_sondar(solto,cor_exr).erro.is_empty()}
+                 else {sondar(solto).total>0}
+              if !valido {
+                 sujo=true
+                 aviso_quadro="Não foi possível abrir o arquivo"
+                 fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
+                 continue
+              }
+           }
+           if soltos.len()>1 && id==563 && Win.tecla(18)<0 {
+              let novo_corte=ordenar_corte(soltos)
+              if novo_corte.arquivos.is_empty() {aviso_quadro="Nenhum plano abriu";fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
+              takes_fechar_leitores(mut grade)
+              grade=Takes {}
+              corte=move novo_corte
+              solto=corte.arquivos[0].clone()
+           } else if soltos.len()>1 {
+              match takes_abrir(soltos) {
+                 .Ok(aberta) => {takes_fechar_leitores(mut grade);corte=Corte {};grade=move aberta}
+                 .Err(aviso) => {aviso_quadro=aviso;fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
+              }
+           } else {takes_fechar_leitores(mut grade);grade=Takes {};corte=Corte {}}
+           if indice_fila(solto) {
+              relatorio = solto
+              tela_fila = true
+              carregar_fila = true
+           } else {arquivo = solto}
+           if da_fila {s = novo(); s.decodificador=prefs.decodificador.clone()}
+           fila = fila_nova()
+           da_fila = false
+           fonte_b = ""
+           s.visor = visor_novo()
+           s.zoom = 1.0
+           fs.ativo = 0
+           camada_pedida = ""
+           reserva = ""
+           diferenca_versao = false
+           modo_b = 1
+           limpar_revisao(mut s)
+           trocar = true
+           break
+        }
+        else if id == 15 {Win.validar(j,0); sujo = true}
+        else if (id==533 || id==31) && s.gesto_qc.tipo!=0 {
+           s.gesto_qc=GestoQc {}
+           if id==31 {Win.soltar()}
+           sujo=true
+        }
+        else if id==533 && s.contra.arrasto {s.contra.arrasto=false;sujo=true}
+        else if eh_abc && !s.visor.ajuda && abc_mouse(mut cena,j,id,msg[2],msg[3],w,h,s.cinema) {sujo=true}
+        else if id == 512 || id == 513 || id == 514 || id == 515 || id == 519 || id == 520 || id == 522 || id == 675 {
+           let ponto:Vec<i32> = [visor_coord(msg[3]),visor_coord(msg[3]>>16)]
+           if id == 522 {Win.ponto_cliente(j,mut ponto)}
+           let x=ponto[0]
+           let y=ponto[1]
+           let area=visor_area(w,h,s.cinema,s.scopes)
+           let lista=checklist_area(area,s.checklist.aberto && !s.cinema && !revisao && !takes_visivel(grade) && !s.visor.ajuda)
+           let ctrl_qc=(msg[2]&8)!=0
+           let alt_qc=Win.tecla(18)<0
+           let area_qc=area
+           area_qc.w-=lista.w
+           area_qc.w-=luzes_area(area_qc,luzes).w
+           let ficha_qc=s.ficha.aberta && x>=w-std.num.min(400,w/2)
+           let pode_iniciar=id==513 && (ctrl_qc || alt_qc) && s.total>0 && iw>0 && ih>0 &&
+               !eh_abc && !revisao && !s.visor.ajuda && !takes_visivel(grade) && !ficha_qc &&
+               rev.folha.is_empty() && !caneta.ativa && s.visor.arrasto==0 && !s.contra.arrasto && visor_dentro(area_qc,x,y)
+           if s.gesto_qc.tipo!=0 || pode_iniciar {
+              let vista=if pode_iniciar {
+                 gesto_qc_vista(s,area_qc,iw,ih,ref_b,if s.diag==5 || diferenca_versao {0} else {s.modo},fs,exr_a)
+              } else {VistaGestoQc {}}
+              match gesto_qc_passo(mut s.gesto_qc,id,x,y,ctrl_qc,alt_qc,vista) {
+                 .Capturar=>{Win.capturar(j)},
+                 .Soltar(tipo,caixa)=>{
+                    Win.soltar()
+                    gesto_qc_aplicar(mut curvas,mut rev,tipo,caixa,fonte_b)
+                    medir_gesto=tipo!=0
+                    if tipo==1 && !curvas.caixa.is_empty() && ref_b.total==0 {
+                       let anterior=versao_vizinha(arquivo,false)
+                       if !anterior.is_empty() {
+                          ref_b=comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+                          if ref_b.total>0 {fonte_b=anterior.clone()}
+                       }
+                    }
+                 },
+                 _=>{},
+              }
+              sujo=true
+              continue
+           }
+           if lista.w>0 && visor_dentro(lista,x,y) {
+              if id==522 {s.checklist.rolagem=std.num.clamp(s.checklist.rolagem+(if visor_coord(msg[2]>>16)>0 {-72} else {72}),0,checklist_rolagem(s.checklist,lista));sujo=true}
+              if id==513 {
+                 let fonte_lista=ChecklistFonte {arquivo:arquivo.clone(),seq:seq.clone(),info:inf,camada:camada.clone(),cor:cor_exr.clone(),mix:mix.clone(),fonte_b:fonte_b.clone(),pedido:!curvas.caixa.is_empty()}
+                 let _=checklist_clique(mut s,fonte_lista,lista,x,y)
+                 sujo=true
+              }
+              if id==513 || id==515 || id==519 || id==522 {continue}
+           } else if id==513 && s.checklist.editar {s.checklist.editar=false;sujo=true}
+           area.w-=lista.w
+           if !rev.folha.is_empty() && visor_dentro(area,x,y) {
+              if id==513 {
+                 aviso_quadro=revisao_clicar(mut rev,mut s,area,x,y)
+                 fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3500.0
+                 sujo=true
+              }
+              continue
+           }
+           if !s.visor.ajuda && s.ficha.aberta && x>=w-std.num.min(400,w/2) && y>=area.y && y<area.y+area.h {
+              if id==522 {ficha_rolar(mut s.ficha,visor_coord(msg[2]>>16)>0);sujo=true;continue}
+              if id==513 || id==515 || id==519 {continue}
+           }
+           if id==513 && !s.visor.ajuda && !s.cinema && !revisao && rev.folha.is_empty() && !takes_visivel(grade) && !caneta.ativa {
+              if marcador_saltar(mut s,doc.marcadores,seq,w,h,x,y) {
+                 sujo=true
+                 continue
+              }
+           }
+           if id==513 && !s.visor.ajuda && !s.cinema && !takes_visivel(grade) && !s.notas.lista.is_empty() {
+              if notas_clique(s.notas,x,y,w,h,s.total) is .Some(indice) {
+                 s.quadro=indice
+                 s.tocando=false
+                 sujo=true
+                 continue
+              }
+           }
+           if (id==513 || id==515) && !s.visor.ajuda && takes_selecionar(mut grade,x,y,w,area.y,area.h) {sujo=true;continue}
+           let painel=luzes_area(area,luzes)
+           area.w-=painel.w
+           if !s.visor.ajuda && luzes_clique(mut luzes,painel,x,y,id,msg[2]) && id!=512 && id!=514 && id!=520 {
+              if id==513 || id==519 {camada_a=exr_camada(meta_a.camadas,luzes.base)}
+              sujo=true
+              continue
+           }
+           if iw>0 && ih>0 && !s.visor.ajuda {
+              let r=visor_centro(area,visor_escala(area,iw,ih)*s.zoom,iw,ih,s.visor.pan_x,s.visor.pan_y)
+              if !revisao && fs.ativo==0 && !eh_abc && !takes_visivel(grade) {
+                 r=estab_ret(s.estab,r,iw,ih)
+                 if contra_mouse(mut s.contra,s.quadro,s.total,area,r,id,msg[2],x,y) {
+                    if id==513 {Win.capturar(j)}
+                    if id==514 {Win.soltar()}
+                    sujo=true
+                    continue
+                 }
+              }
+              if caneta.ligada && (visor_dentro(area,x,y) || caneta.ativa) &&
+                  caneta_mouse(mut caneta,mut doc,id,x,y,r,iw,ih,fonte_numero(seq,s.quadro),fonte_numero(seq,s.ini),fonte_numero(seq,s.fim)) {
+                 if id==513 {s.tocando=false;Win.capturar(j)}
+                 if id==514 {Win.soltar()}
+                 sujo=true
+                 continue
+              }
+              if (id==513 || (id==512 && (msg[2]&1)==1)) && visor_dentro(area,x,y) {
+                 if revisao && s.modo==1 {s.cortina=x.to_f64()/w.to_f64();sujo=true;continue}
+                 if fs_modo(fs,s.modo)==FS_CORTINA {
+                    fs.cortina=std.f64.clamp((x-r.x).to_f64()/r.w.to_f64(),0.0,1.0)
+                    sujo=true
+                    continue
+                 }
+              }
+              if id==513 && cripto.ligado && !s.tocando && !diferenca_versao && s.modo==0 && fs.ativo==0 &&
+                 !takes_visivel(grade) && !meta_a.criptos.is_empty() && visor_dentro(area,x,y) && visor_dentro(r,x,y) {
+                 let px=(x-r.x).to_i64()*iw.to_i64()/r.w.to_i64()
+                 let py=(y-r.y).to_i64()*ih.to_i64()/r.h.to_i64()
+                 let path=if seq.is_empty() {arquivo.clone()} else {seq[s.quadro].clone()}
+                 let _=cripto_exr(mut cripto,if (msg[2]&4)!=0 {"toggle"} else {"pick"},s.quadro,path,camada,meta_a.criptos[cripto.conjunto],px.to_i32(),py.to_i32(),iw,ih)
+                 sujo=true
+                 continue
+              }
+           }
+           sair = visor_mouse(j,mut s,id,msg[2],x,y,w,h,iw,ih,menu_extras,area)
+           sujo = true
+           if sair {break}
+        } else {let _ = Win.despachar(msg)}
+     }
+     if sair || trocar {break}
+     // Requests are applied beside local input, before decoding and painting.
+     let chamada = if mcp_confirmar || descarte_tecla {""} else {mcp_receber(mut mcp)}
+     if mcp.fechado {sair = true; break}
+     if !chamada.is_empty() || descarte_tecla {
+        let campos = chamada.split("\t")
+        let comando = if descarte_tecla {"takes"} else {campos[0].clone()}
+        let arg = mcp_segmento(campos,1)
+        let arg2 = mcp_segmento(campos,2)
+        let respondido = true
+        let opts=mcp_json(arg)
+        let prazo_mcp=if descarte_tecla {std.u64.MAX} else {std.num.parse_u64(campos[campos.len()-1]) ?? 0}
+        let base=if comando=="abrir" || comando=="takes" || comando=="comparar" {mcp_base(opts,arquivo,seq)} else {""}
+        if mcp_vencido(prazo_mcp) {respondido=mcp_erro(mcp_prazo_erro())}
+        else if !base.is_empty() {respondido=mcp_erro(base)}
+        else if comando == "estado" {
+           respondido = mcp_ok(estado_revisao(mcp_estado_completo(s,arquivo,fonte_b,seq,iw,ih,modo_b,grade,corte,job_exportar,camada,meta_a,cor_exr,cena),rev,seq,s,faixas))
+        } else if comando == "abrir" {
+           let path=json_texto(opts,"caminho")
+           if !mcp_sondar_fonte(path,0,0) {respondido = mcp_erro("Não foi possível decodificar a mídia.")}
+           else if mcp_vencido(prazo_mcp) {respondido=mcp_erro(mcp_prazo_erro())}
+           else {
+              takes_fechar_leitores(mut grade)
+              grade=Takes {}
+              corte=Corte {}
+              fs.ativo=0
+              reserva=""
+              diferenca_versao=false
+              camada_pedida=""
+              arquivo = path.clone()
+              fonte_b = ""
+              da_fila = false
+              limpar_revisao(mut s)
+              mcp_confirmar = true
+              trocar = true
+           }
+        } else if comando == "ir_para_quadro" {
+           let q = std.num.parse_u64(arg) ?? std.u64.MAX
+           if mcp_procurar(seq,s,q) is .Some(indice) {
+              s.quadro = indice
+              s.tocando = false
+              mcp_confirmar = true
+           } else {respondido = mcp_erro("Quadro fora da faixa.")}
+        } else if comando == "tocar" {
+           if arg == "1" && s.total < 2 {respondido = mcp_erro("Abra mídia com mais de um quadro.")}
+           else {s.tocando = arg == "1"; sujo = true; respondido = mcp_ok("OK")}
+        } else if comando == "vista" {
+           let faixa_req=mcp_u64(json_campo(opts,"faixa_audio"))
+           let leg_req=mcp_u64(json_campo(opts,"legenda"))
+           let origem_leg=mcp_get(opts,"legenda")
+           let escolhida=json_texto(opts,"camada")
+           let indice=exr_camada(meta_a.camadas,escolhida)
+           if faixa_req is .Some(n) && n>=faixas.audios.len() {
+              respondido=mcp_erro("Faixa de áudio inválida.")
+           } else if leg_req is .Some(n) && n>=faixas.legendas.len() {
+              respondido=mcp_erro("Faixa de legenda inválida.")
+           } else if origem_leg is .Some(_) && !faixas_legenda_selecionar(mut faixas,arquivo,leg_req) {
+              respondido=mcp_erro("Não foi possível ativar a legenda.")
+           } else if !escolhida.is_empty() && (!exr_a || meta_a.camadas[indice]!=escolhida) {
+              respondido=mcp_erro("A camada $escolhida não existe no EXR.")
+           } else {
+              if mcp_flag(opts,"original") {
+                 s.canal=0;s.stops=0.0;s.diag=0;s.zoom=1.0
+                 cor_exr=ExrCor {};cor_alterada=true
+              }
+              if !escolhida.is_empty() {camada_a=indice}
+              if mcp_get(opts,"canal") is .Some(v) {s.canal=indice_canal(v.as_str() ?? "RGB")}
+              if mcp_f64(json_campo(opts,"exposicao")) is .Some(v) {s.stops=v}
+              if mcp_f64(json_campo(opts,"zoom")) is .Some(v) {s.zoom=v}
+              if mcp_get(opts,"diagnostico") is .Some(v) {s.diag=diag_nome(v.as_str() ?? "")}
+              if mcp_bool(json_campo(opts,"leve")) is .Some(v) {s.leve=v}
+              if mcp_bool(json_campo(opts,"monitor")) is .Some(v) {s.monitor=v}
+              if mcp_bool(json_campo(opts,"em_quadros")) is .Some(v) {s.em_quadros=v}
+              if mcp_bool(json_campo(opts,"scopes")) is .Some(v) {s.scopes=v}
+              if mcp_get(opts,"entrada") is .Some(v) {cor_exr.entrada=v.as_str() ?? "";cor_alterada=true}
+              if mcp_get(opts,"display") is .Some(v) {cor_exr.display=v.as_str() ?? "";cor_alterada=true}
+              if mcp_get(opts,"view") is .Some(v) {cor_exr.view=v.as_str() ?? "";cor_alterada=true}
+              if mcp_get(opts,"look") is .Some(v) {cor_exr.look=v.as_str() ?? "";cor_alterada=true}
+              if faixa_req is .Some(n) {let _=faixas_audio_selecionar(mut faixas,mut audio,n)}
+              if exr_a {
+                 let nome=meta_a.camadas[camada_a]
+                 let pesos=luzes_pedido(luzes,nome)
+                 let fonte=registro_exr_atual(arquivo,seq,s.quadro,nome,pesos,iw,ih)
+                 vista_complemento(mut s,opts,w,h,iw,ih,[],mut registro,.Some(move fonte))
+              } else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {vista_complemento(mut s,opts,w,h,iw,ih,v.view_of(),mut registro,.None)}
+              else if proxy_w>0 && vista_dupla(json_campo(opts,"estabilizar")) is .Some(_) {
+                 let full=video_quadro_full(arquivo,s.quadro,s.fps,inf)
+                 vista_complemento(mut s,opts,w,h,iw,ih,full,mut registro,.None)
+              } else {vista_complemento(mut s,opts,w,h,iw,ih,pixels,mut registro,.None)}
+              if mcp_bool(json_campo(opts,"sem_ocio")) is .Some(v) {cor_exr.desligada=v;cor_alterada=true}
+              sujo = true
+              mcp_confirmar = true
+           }
+        } else if comando == "ler_pixel" {
+           let x = std.num.parse_u64(arg) ?? std.u64.MAX
+           let y = std.num.parse_u64(arg2) ?? std.u64.MAX
+           respondido = if exr_a {sonda_mcp_exr(arquivo,seq,s,camada,mix,ref_b,x,y)}
+           else if recebido!=s.quadro {mcp_erro("O quadro ainda não foi decodificado.")}
+           else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+              mcp_pixel(v.view_of(),iw,ih,x,y)
+           } else if proxy_w>0 {
+              let full=video_quadro_full(arquivo,s.quadro,s.fps,inf)
+              mcp_pixel(full,iw,ih,x,y)
+           } else {mcp_pixel(pixels,iw,ih,x,y)}
+        } else if comando == "capturar" {
+           Win.area(j,mut rect)
+           let cw = if rect[2] > 0 {rect[2]} else {w}
+           let ch = if rect[3] > 0 {rect[3]} else {h}
+           if cw.to_u64()*ch.to_u64() > 16000000 {
+              respondido = mcp_erro("A área da captura excede 16 milhões de pixels.")
+           } else {
+              capturar_mcp=true
+              sujo=true
+           }
+        } else if comando == "comparar" {
+           let fechar=mcp_flag(opts,"fechar") || mcp_flag(opts,"limpar")
+           let path=json_texto(opts,"caminho")
+           let nome=json_texto(opts,"modo")
+           let modo=if nome.is_empty() {modo_b} else {mcp_modo(nome)}
+           let ligado=mcp_bool(json_campo(opts,"ligada")) ?? (if !path.is_empty() || !nome.is_empty() {modo>0} else {s.modo>0})
+           let cortina=mcp_f64(json_campo(opts,"cortina")) ?? s.cortina
+           let exige_tamanho=modo==3 && !eh_abc
+           if da_fila {
+              respondido = mcp_erro("Saia da revisão da fila antes de alterar a comparação.")
+           } else if !fechar && s.total == 0 {
+              respondido = mcp_erro("Abra a fonte A primeiro.")
+           } else if !fechar && !path.is_empty() && !mcp_sondar_fonte(path,if exige_tamanho {iw} else {0},ih) {
+              respondido = mcp_erro("Fonte B ilegível ou com dimensões diferentes.")
+           } else if !fechar && path.is_empty() && fonte_b.is_empty() {
+              respondido = mcp_erro("Abra a fonte B primeiro.")
+           } else if mcp_vencido(prazo_mcp) {respondido=mcp_erro(mcp_prazo_erro())}
+           else {
+              if !path.is_empty() || fechar {
+                 fechar_video(ref_b.stream)
+                 fonte_b=if fechar {""} else {path.clone()}
+                 ref_b=if fechar {Comparacao {info:video_empty()}} else {comparacao_abrir(path,info_comparacao(path,cor_exr))}
+              }
+              if modo>0 {modo_b=modo}
+              s.modo=if fechar || !ligado {0} else {modo_b}
+              s.cortina=std.num.max(0.0,std.num.min(1.0,cortina))
+              if s.modo==3 {s.tocando=false}
+              if eh_abc && !fechar && ligado && cena.vista==0 {abc_proxima_camera(mut cena)}
+              fs.ativo=0
+              diferenca_versao=false
+              sujo=true
+              respondido=mcp_ok(mcp_comparacao(fonte_b,s,modo_b))
+           }
+        } else if comando == "sequencia" {
+           let lista=mcp_lista(json_campo(opts,"caminhos"))
+           let mudando=!lista.is_empty()
+           let nova=if mudando {ordenar_corte(lista)} else {corte.clone()}
+           let indice=mcp_u64(json_campo(opts,"shot")) ?? nova.indice
+           if !mudando && mcp_get(opts,"shot") is .None {
+              respondido=mcp_ok(mcp_corte(corte))
+           } else if nova.arquivos.is_empty() {
+              respondido=mcp_erro("Nenhuma sequência válida.")
+           } else if indice>=nova.arquivos.len() {
+              respondido=mcp_erro("shot: $indice fora da sequência de ${nova.arquivos.len()} shots.")
+           } else if !mcp_sondar_fonte(nova.arquivos[indice],0,0) {
+              respondido=mcp_erro("Não foi possível decodificar o shot.")
+           } else if mcp_vencido(prazo_mcp) {
+              respondido=mcp_erro(mcp_prazo_erro())
+           } else {
+              takes_fechar_leitores(mut grade)
+              grade=Takes {}
+              nova.indice=indice
+              corte=move nova
+              arquivo=corte.arquivos[indice].clone()
+              fonte_b=""
+              limpar_revisao(mut s)
+              fs.ativo=0
+              diferenca_versao=false
+              trocar=true
+              respondido=mcp_ok(mcp_corte(corte))
+           }
+        } else if comando == "takes" {
+           let lista=mcp_lista(json_campo(opts,"caminhos"))
+           let mudando=!lista.is_empty()
+           let indice=mcp_u64(json_campo(opts,"escolher")) ?? (if mudando {0} else {grade.escolhido})
+           let qtd=if mudando {lista.len()} else {if grade.celulas.is_empty() && s.total>0 {1} else {grade.celulas.len()}}
+           let erro_take=""
+           if descarte_tecla || mcp_flag(opts,"descartar") {
+              if mudando || mcp_get(opts,"aberta") is .Some(_) || mcp_get(opts,"favorito") is .Some(_) {
+                 erro_take="Envie o descarte separado da abertura da grade e da ação de favorito."
+              } else if revisao || !job_exportar.pronta || rev.proc!=0 || rev.folha_proc!=0 {
+                 erro_take="Conclua a exportação ou revisão em andamento antes de descartar."
+              } else {
+                 match take_preparar_descarte(grade,indice,arquivo,fonte_b) {
+                    .Err(msg)=>{erro_take=msg.clone()},
+                    .Ok(op)=>{
+                       let reiniciar_qc=indice==0 && rev.qc!=0
+                       if indice==0 {
+                          fechar_video(stream)
+                          stream=0
+                          recebido=std.u64.MAX
+                          decodificado=std.u64.MAX
+                          if audio!=0 {parar_audio(audio);audio=0}
+                          if reiniciar_qc {fechar_video(rev.qc);rev.qc=0}
+                          ficha_cancelar(mut s.ficha)
+                          legenda_cancelar(mut faixas.job)
+                       } else {
+                          fechar_video(grade.celulas[indice].stream)
+                          grade.celulas[indice].stream=0
+                       }
+                       match take_mover_descarte(op,prazo_mcp) {
+                          .Err(msg)=>{
+                             erro_take=msg.clone()
+                             if reiniciar_qc {revisao_qc_iniciar(mut rev,arquivo,s.total,camada)}
+                          },
+                          .Ok(msg)=>{
+                             let proxima=takes_retirar(mut grade,indice)
+                             grade.aviso=msg.clone()
+                             if !proxima.is_empty() {
+                                arquivo=proxima.clone()
+                                fonte_b=""
+                                corte=Corte {}
+                                limpar_revisao(mut s)
+                                fs.ativo=0
+                                diferenca_versao=false
+                                reserva=""
+                                camada_pedida=""
+                                trocar=true
+                             }
+                          },
+                       }
+                    },
+                 }
+              }
+              if !erro_take.is_empty() {grade.aviso=erro_take.clone()}
+              aviso_quadro=grade.aviso.clone()
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+5000.0
+              sujo=true
+              if !descarte_tecla {
+                 respondido=if erro_take.is_empty() {mcp_ok(mcp_takes(grade,arquivo))} else {mcp_erro(erro_take)}
+              }
+           } else {
+              if mcp_get(opts,"escolher") is .Some(_) && indice>=qtd {erro_take="escolher: $indice fora da grade de $qtd células."}
+              if erro_take.is_empty() && mudando {
+                 let preparada=takes_abrir(lista)
+                 match preparada {
+                    .Err(msg)=>{erro_take=msg.clone()},
+                    .Ok(nova)=>{
+                       for a in lista {
+                          if mcp_vencido(prazo_mcp) {erro_take=mcp_prazo_erro();break}
+                          if !mcp_sondar_fonte(a,0,0) {erro_take="Não foi possível decodificar o take $a.";break}
+                       }
+                       if erro_take.is_empty() && mcp_vencido(prazo_mcp) {erro_take=mcp_prazo_erro()}
+                       if erro_take.is_empty() {
+                          takes_fechar_leitores(mut grade)
+                          grade=nova.clone()
+                          corte=Corte {}
+                          let primeira=grade.celulas[0].caminho
+                          if !std.text.eq_ignore_ascii_case(primeira,arquivo) {
+                             arquivo=primeira.clone()
+                             fonte_b=""
+                             limpar_revisao(mut s)
+                             fs.ativo=0
+                             diferenca_versao=false
+                             trocar=true
+                          }
+                       }
+                    }
+                 }
+              }
+              if !erro_take.is_empty() {respondido=mcp_erro(erro_take)}
+              else {
+                 if mcp_bool(json_campo(opts,"aberta")) is .Some(a) {
+                    if a!=grade.aberta {takes_alternar(mut grade)}
+                 }
+                 grade.escolhido=indice
+                 if mcp_flag(opts,"favorito") {
+                    if takes_visivel(grade) {takes_favoritar(mut grade)}
+                    else {erro_take="Sem grade de takes aberta."}
+                 }
+                 sujo=true
+                 respondido=if erro_take.is_empty() {mcp_ok(mcp_takes(grade,arquivo))} else {mcp_erro(erro_take)}
+              }
+           }
+        } else if comando == "versao" {
+           let v=json_campo(opts,"para")
+           let texto=v.as_str() ?? ""
+           let anterior=versao_caminho(arquivo)
+           let alvo=""
+           if texto=="anterior" {alvo=versao_vizinha(arquivo,false)}
+           else if texto=="proxima" || texto=="próxima" {alvo=versao_vizinha(arquivo,true)}
+           else if texto=="alternar" {alvo=destino_versao(arquivo,reserva,1)}
+           else {
+              let pedido_num=if texto.is_empty() {mcp_u64(v)} else if texto.starts_with("v") {mcp_decimal(texto[1..texto.len()])} else {mcp_decimal(texto)}
+              if pedido_num is .Some(n) {
+                 if !anterior.is_empty() && n<=999 {alvo=caminho_com_versao(arquivo,anterior,versao_texto(n,anterior.len()))}
+              }
+           }
+           if alvo.is_empty() || !mcp_sondar_fonte(alvo,0,0) {
+              respondido=mcp_erro("Não há essa versão no disco.")
+           } else if mcp_vencido(prazo_mcp) {respondido=mcp_erro(mcp_prazo_erro())}
+           else {
+              reserva=arquivo.clone()
+              arquivo=alvo.clone()
+              retomada=.Some((fonte_numero(seq,s.quadro),s.ini,s.fim))
+              trocar=true
+              mcp_confirmar=true
+           }
+        } else if comando == "luzes" {
+           if !exr_a {respondido=mcp_erro("Abra um EXR com light groups.")}
+           else {
+              let aviso=mcp_mudar_luzes(mut luzes,opts)
+              if aviso.is_empty() {
+                 if mcp_get(opts,"grupos") is .Some(_) {camada_a=exr_camada(meta_a.camadas,luzes.base)}
+                 sujo=true
+                 respondido=mcp_ok(mcp_luzes(luzes))
+              } else {respondido=mcp_erro(aviso)}
+           }
+        } else if comando == "cripto" {
+           if !exr_a || meta_a.criptos.is_empty() {respondido=mcp_erro("Nenhum Cryptomatte no EXR.")}
+           else {
+              let nome=mcp_get(opts,"conjunto")
+              let indice=cripto.conjunto
+              if nome is .Some(v) {
+                 indice=meta_a.criptos.len()
+                 for i in 0..meta_a.criptos.len() {if meta_a.criptos[i]==(v.as_str() ?? "") {indice=i;break}}
+              }
+              if indice>=meta_a.criptos.len() {respondido=mcp_erro("Conjunto Cryptomatte não encontrado.")}
+              else {
+                 let path=mcp_caminho_atual(arquivo,seq,s)
+                 match mcp_cripto(mut cripto,opts,indice,s.quadro,path,camada,meta_a.criptos,iw,ih,prazo_mcp) {
+                    .Ok(resultado)=>{s.tocando=false;sujo=true;respondido=mcp_ok(resultado)},
+                    .Err(msg)=>{respondido=mcp_erro(msg)},
+                 }
+              }
+           }
+        } else if comando == "ficha" {
+           let path=if takes_visivel(grade) {grade.celulas[grade.escolhido].caminho.clone()} else {mcp_caminho_atual(midia_notas,seq,s)}
+           let mostrar=mcp_bool(json_campo(opts,"aberta")) ?? s.ficha.aberta
+           s.ficha.aberta=true
+           let _=ficha_atualizar(mut s.ficha,path)
+           while s.ficha.handle!=0 && !mcp_vencido(prazo_mcp) {
+              McpWin.pausa(5)
+              let _=ficha_atualizar(mut s.ficha,path)
+           }
+           s.ficha.aberta=mostrar
+           sujo=true
+           respondido=if mcp_vencido(prazo_mcp) {mcp_erro(mcp_prazo_erro())} else {mcp_ok(mcp_ficha(s.ficha,mcp_flag(opts,"completo")))}
+        } else if comando == "exportar" {
+           let a=mcp_get(opts,"primeiro")
+           let b=mcp_get(opts,"ultimo")
+           let ini=if a is .Some(v) {mcp_procurar(seq,s,mcp_u64(v) ?? 0) ?? std.u64.MAX} else {s.ini}
+           let fim=if b is .Some(v) {mcp_procurar(seq,s,mcp_u64(v) ?? 0) ?? std.u64.MAX} else {s.fim}
+           if s.total==0 || eh_abc {respondido=mcp_erro("Abra mídia para exportar.")}
+           else if ini>=s.total || fim>=s.total || ini>fim {respondido=mcp_erro("Intervalo de exportação inválido.")}
+           else if !job_exportar.pronta {respondido=mcp_erro("Já há uma exportação em andamento.")}
+           else {
+              let de=fonte_numero(seq,ini)
+              let ate=fonte_numero(seq,fim)
+              let destino=json_texto(opts,"caminho")
+              if destino.is_empty() {destino=std.path.join_in(.Windows,pacote_temp(),"pulse_${foto_nome(arquivo)}_$de-$ate.mp4")}
+              let ok=if exr_a {exportar_exr_iniciar_mix(mut job_exportar,arquivo,seq,ini,fim,inf,camada,s.stops,cor_exr,destino,mix)}
+                    else {exportar_iniciar(mut job_exportar,arquivo,ini,fim,s.fps,destino)}
+              if ok {
+                 s.ini=ini
+                 s.fim=fim
+                 respondido=mcp_ok("{\"caminho\":${mcp_citar(destino)},\"intervalo\":{\"primeiro\":$de,\"ultimo\":$ate,\"quadros\":${fim-ini+1}},\"andamento\":\"em segundo plano; acompanhe em estado.exportacao (pronta, erro)\"}")
+              } else {respondido=mcp_erro(exportar_texto(job_exportar))}
+           }
+        } else if comando == "notas" {
+           let id=json_texto(opts,"resolver")
+           let exp=json_campo(opts,"exportar")
+           let aviso=""
+           if !id.is_empty() {aviso=mcp_resolver_nota(mut s.notas,id,versao_caminho(midia_notas),seq,s.total)}
+           if !aviso.is_empty() {respondido=mcp_erro(aviso)}
+           else if !(exp is .Null) && mcp_bool(exp)!=.Some(false) {
+              match revisao_exportar(exp.as_str() ?? "",arquivo,seq,inf,s,doc,camada,cor_exr,mix,prazo_mcp) {
+                 .Ok(resultado)=>{respondido=mcp_ok(std.json.encode(resultado))},
+                 .Err(msg)=>{respondido=mcp_erro(msg)},
+              }
+           } else {respondido=mcp_ok(mcp_notas(s.notas,seq,s))}
+           sujo=true
+        } else if comando == "framestore" {
+           let aviso=""
+           if mcp_u64(json_campo(opts,"salvar")) is .Some(n) {
+              let nome=take_nome(mcp_caminho_atual(arquivo,seq,s))
+              let q=fonte_numero(seq,s.quadro)
+              let ok=if recebido!=s.quadro || s.total==0 || eh_abc {false}
+                     else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,recebido)) is .Some(v) {fs_salvar(mut fs,n,v.view_of(),nome,q,iw,ih)}
+                     else if proxy_w>0 {
+                        let full=video_quadro_full(arquivo,recebido,s.fps,inf)
+                        fs_salvar(mut fs,n,full,nome,q,iw,ih)
+                     } else {fs_salvar(mut fs,n,pixels,nome,q,iw,ih)}
+              if ok {
+                 fs.slots[n-1].exr=exr_a
+                 fs.slots[n-1].cor_pronta=s.video_cor_pronta
+              } else {aviso="Sem quadro na tela para salvar."}
+           }
+           if aviso.is_empty() {
+              if mcp_get(opts,"ativar") is .Some(v) {
+                 if v is .Null || mcp_bool(v)==.Some(false) {fs.ativo=0}
+                 else if mcp_u64(v) is .Some(n) {
+                    if !fs_alternar(mut fs,n) {aviso="Slot vazio ou fora de 1 a 4."}
+                    else if fs.ativo>0 {s.modo=0;diferenca_versao=false}
+                 } else {aviso="ativar: use 1 a 4, false ou null."}
+              }
+           }
+           if aviso.is_empty() {
+              let nome=json_texto(opts,"modo")
+              if !nome.is_empty() {fs.modo=match mcp_modo(nome) {2=>FS_SO_B,3=>FS_DIFERENCA,4=>FS_LADO,_=>FS_CORTINA}}
+              if mcp_f64(json_campo(opts,"cortina")) is .Some(p) {fs.cortina=std.num.max(0.0,std.num.min(1.0,p))}
+              if mcp_flag(opts,"limpar") {fs_limpar(mut fs)}
+              sujo=true
+              respondido=mcp_ok(mcp_fs(fs))
+           } else {respondido=mcp_erro(aviso)}
+        } else if comando == "pacote_agente" {
+           let raiz=json_texto(opts,"pasta")
+           let preset=mcp_get(opts,"preset")
+           let nome=if preset is .Some(v) {v.as_str() ?? "livre"} else {"livre"}
+           if pacote_agente_preset(arquivo,seq,inf,s,doc,camada,cor_exr,mix,raiz,nome) is .Some((pasta,resumo)) {
+              respondido=mcp_ok("{\"pasta\":${mcp_citar(pasta)},\"pacote\":${mcp_citar(std.path.join_in(.Windows,pasta,"pacote.json"))},\"resumo\":${mcp_citar(resumo)}}")
+           } else {respondido=mcp_erro("Falha ao gerar o pacote. Confira a mídia e a pasta de saída.")}
+        } else if comando == "veredito" {
+           let caminho=json_texto(opts,"arquivo")
+           if caminho.is_empty() {caminho=mcp_caminho_atual(arquivo,seq,s)}
+           let aprovado=mcp_flag(opts,"aprovado")
+           let nota=json_texto(opts,"nota")
+           let msg=linhagem_veredito(caminho,aprovado,nota)
+           if msg.starts_with("aprovado:") || msg.starts_with("reprovado:") || msg.starts_with("Veredito no board.") {
+              respondido=mcp_ok("{\"arquivo\":${mcp_citar(caminho)},\"aprovado\":$aprovado,\"nota\":${mcp_citar(nota)},\"mensagem\":${mcp_citar(msg)}}")
+           } else {respondido=mcp_erro(msg)}
+        } else if comando == "sessao" {
+           let entrada=json_texto(opts,"carregar")
+           if !entrada.is_empty() {
+              let dados=ler_documento(std.json.encode(json_campo(opts,"documento")))
+              if dados is .Some(d) {
+                 let b=if d.comparacao is .Some(par) {par.caminho.clone()} else {""}
+                 if !mcp_sondar_fonte(d.arquivo,0,0) || (!b.is_empty() && !mcp_sondar_fonte(b,0,0)) {
+                    respondido=mcp_erro("Uma fonte da sessão não pôde ser decodificada.")
+                 } else if mcp_vencido(prazo_mcp) {respondido=mcp_erro(mcp_prazo_erro())}
+                 else {
+                    sessao_mcp=.Some(d.clone())
+                    arquivo=entrada.clone()
+                    fonte_b=""
+                    takes_fechar_leitores(mut grade)
+                    grade=Takes {}
+                    corte=Corte {}
+                    limpar_revisao(mut s)
+                    fs.ativo=0
+                    diferenca_versao=false
+                    trocar=true
+                    respondido=mcp_ok(std.json.encode(d))
+                 }
+              } else {respondido=mcp_erro("Sessão inválida ou ilegível.")}
+           } else if s.total==0 {respondido=mcp_erro("Nada aberto.")}
+           else {
+              if mcp_get(opts,"marcador") is .Some(v) {mcp_marcar(mut doc,fonte_numero(seq,s.quadro),v.as_str() ?? "");sujo=true}
+              mcp_doc(mut doc,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b)
+              let v=json_campo(opts,"salvar")
+              if v is .Null || mcp_bool(v)==.Some(false) {respondido=mcp_ok(std.json.encode(doc))}
+              else {
+                 let destino=v.as_str() ?? ""
+                 if destino.is_empty() {destino=destino_sessao.clone()}
+                 respondido=if gravar_sessao(doc,destino) {mcp_ok("{\"caminho\":${mcp_citar(destino)}}")}
+                            else {mcp_erro("Não foi possível gravar a sessão.")}
+              }
+           }
+        } else if comando == "alembic" {
+           if !eh_abc || s.total==0 {respondido=mcp_erro("Nenhum .abc aberto.")}
+           else {
+              let camera=mcp_get(opts,"camera")
+              let indice=cena.vista
+              let aviso=""
+              if camera is .Some(v) {
+                 indice=0
+                 if cena.quadro is .Some(q) {
+                    for i in 0..q.cameras.len() {if q.cameras[i].nome==(v.as_str() ?? "") {indice=i+1;break}}
+                 }
+                 if indice==0 {aviso="Câmera não encontrada."}
+              } else if mcp_flag(opts,"pela_camera") && indice==0 {
+                 if cena.quadro is .Some(q) {
+                    if !q.cameras.is_empty() {indice=1}
+                 }
+                 if indice==0 {aviso="A cena não tem câmera."}
+              }
+              if !aviso.is_empty() {respondido=mcp_erro(aviso)}
+              else {
+                 if mcp_bool(json_campo(opts,"pela_camera"))==.Some(false) {indice=0}
+                 if mcp_flag(opts,"enquadrar") {abc_enquadrar(mut cena);indice=0}
+                 cena.vista=indice
+                 sujo=true
+                 respondido=mcp_ok(mcp_abc(cena,arquivo,s,fonte_b))
+              }
+           }
+        } else if comando == "anotacoes" {
+           respondido=mcp_ok(mcp_anotacoes(doc,arquivo,seq,s))
+        } else if comando=="refazer" {
+           respondido=mcp_mascara(mut doc,arquivo,seq,s,iw,ih,arg)
+           sujo=true
+        } else if comando=="folha" {
+           let qtd=std.num.min(s.fim-s.ini+1,std.num.parse_u64(arg) ?? 12)
+           let indices:Vec<u64>=[]
+           if mcp_segmento(campos,4)=="1" {
+              for t in revisao_amostras(rev,std.num.min(12,qtd)) {indices.push(t.quadro)}
+           } else if s.total>0 {
+              for i in 0..qtd {indices.push(pacote_amostra(s.ini,s.fim,i,qtd))}
+           }
+           respondido=mcp_folha(arquivo,seq,inf,s,camada,cor_exr,mix,indices,std.num.parse_u64(arg2) ?? 4,std.num.parse_u64(mcp_segmento(campos,3)) ?? 1280)
+        } else if comando=="revisao" {
+           let falha=revisao_acao(mut rev,mut s,arg,arquivo,seq,inf,fonte_b,camada)
+           respondido=if falha.is_empty() {mcp_ok(revisao_json(rev,seq))} else {mcp_erro(falha)}
+           sujo=true
+        } else if comando=="checklist" {
+           medidas_lista(mut s,rev,seq)
+           let f=ChecklistFonte {arquivo:arquivo.clone(),seq:seq.clone(),info:inf,camada:camada.clone(),cor:cor_exr.clone(),mix:mix.clone(),fonte_b:fonte_b.clone(),pedido:!curvas.caixa.is_empty()}
+           respondido=match checklist_mcp(mut s,std.json.Value.parse(arg) ?? .Null,f) {
+              .Ok(txt)=>mcp_ok(txt),.Err(e)=>mcp_erro(e)
+           }
+           sujo=true
+        } else if comando=="key" || comando=="fervura" {
+           let q=std.num.parse_u64(arg) ?? mcp_numero(seq,s.quadro)
+           respondido=mcp_ok(curvas_temporais(curvas,seq,q,comando=="key"))
+        } else if comando=="contra" {
+           let falha=curvas_configurar(mut s,mut curvas,campos)
+           if !falha.is_empty() {respondido=mcp_erro(falha)}
+           else {
+              if s.total>0 {
+                 let n=fonte_numero(seq,s.quadro)
+                 if exr_a {
+                    let fonte=registro_exr_atual(arquivo,seq,s.quadro,camada,mix,iw,ih)
+                    curvas_contra_exr(mut curvas,s,mut registro,fonte,n)
+                 } else if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {curvas_contra(mut curvas,s,v.view_of(),iw,ih,arquivo,n)}
+                 else if proxy_w>0 {
+                    let full=video_quadro_full(arquivo,s.quadro,s.fps,inf)
+                    curvas_contra(mut curvas,s,full,iw,ih,arquivo,n)
+                 } else {curvas_contra(mut curvas,s,pixels,iw,ih,arquivo,n)}
+              }
+              respondido=mcp_ok(curvas_referencia(curvas,s.contra))
+              sujo=true
+           }
+        } else if comando=="diferenca" {
+           if arg=="1" && ant_b.total==0 && s.total>0 {
+              let anterior=versao_vizinha(arquivo,false)
+              ant_b=comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+           }
+           if arg=="1" && (ant_b.total==0 || ant_b.info.w!=iw || ant_b.info.h!=ih) {
+              respondido=mcp_erro("Sem versão anterior compatível.")
+           } else {
+              diferenca_versao=arg=="1"
+              if diferenca_versao {s.tocando=false}
+              sujo=true
+              respondido=mcp_ok("OK")
+           }
+        } else if comando=="qc" {
+           if !arg.is_empty() {
+              curvas.caixa=curvas_caixa(arg)
+              curvas_limpar(mut curvas,mut rev,fonte_b)
+           }
+           if !arg2.is_empty() {
+              grao_exr_invalidar(mut grao_exr)
+              curvas.reg_a=curvas_caixa(arg2)
+              curvas.reg_b=curvas_caixa(mcp_segmento(campos,3))
+              curvas.grao="null"
+              curvas.grao_quadro=std.u64.MAX
+           }
+           if !curvas.caixa.is_empty() && ref_b.total==0 && s.total>0 {
+              let anterior=versao_vizinha(arquivo,false)
+              if !anterior.is_empty() {
+                 ref_b=comparacao_abrir(anterior,info_comparacao(anterior,cor_exr))
+                 if ref_b.total>0 {fonte_b=anterior.clone()}
+              }
+           }
+           if s.total>0 && (!curvas.caixa.is_empty() || !curvas.reg_a.is_empty()) {
+              if proxy_w==0 && cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {medidas_par(mut curvas,mut rev,s,v.view_of(),iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,true)}
+              else if proxy_w>0 {
+                 let full=video_quadro_full(arquivo,s.quadro,s.fps,inf)
+                 medidas_par(mut curvas,mut rev,s,full,iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,true)
+              } else {medidas_par(mut curvas,mut rev,s,pixels,iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,true)}
+           }
+           respondido=mcp_ok(curvas_qc(curvas,seq,revisao_qc_json(rev,seq),entrega,versao_qc,versoes_lista))
+           sujo=true
+        } else {respondido = mcp_erro("Comando desconhecido.")}
+        if !respondido {sair = true}
+        if sair || trocar {break}
+     }
+     if ocio_job.ativo {
+        let resposta=legenda_atualizar(mut ocio_job)
+        if !ocio_job.ativo {
+           let novo=std.json.decode<OcioCatalogo>(resposta ?? "") ?? OcioCatalogo {erro:"OCIO unavailable"}
+           let erro_ocio=novo.erro.clone()
+           if !novo.config.is_empty() && erro_ocio.is_empty() {
+              if ocio_pendente is .Some(pedido) {
+                 let cor=ocio_cor(novo,pedido.desligada)
+                 if exr_a {
+                    let meta=exr_sondar(arquivo,cor)
+                    if meta.erro.is_empty() {
+                       camada_a=exr_camada(meta.camadas,camada)
+                       meta_a=move meta
+                    } else {erro_ocio=meta.erro.clone()}
+                 }
+                 if erro_ocio.is_empty() {
+                    prefs.cor_ocio=.Some(ocio_gravada(cor))
+                    cor_exr=move cor
+                    cor_vem_prefs=false
+                    cor_alterada=true
+                 }
+              }
+              if erro_ocio.is_empty() {ocio=move novo}
+           }
+           if !erro_ocio.is_empty() || ocio.config.is_empty() {
+              let motivo=if erro_ocio.is_empty() {traduz(s.idioma_en,"OCIO indisponível","OCIO unavailable")} else {erro_ocio}
+              if ocio.config.is_empty() {ocio.erro=motivo.clone()}
+              aviso_quadro=move motivo
+              fim_aviso=agora_ms(mut contagem,ticks_por_ms)+5000.0
+           }
+           ocio_pendente=.None
+           sujo=true
+        }
+     }
+     if leve_antes!=s.leve {
+        cache_previa=Map.new<u64,Vec<u8>>()
+        recebido=std.u64.MAX
+        decodificado=std.u64.MAX
+     }
+     let nova_camada=if exr_a {meta_a.camadas[camada_a].clone()} else {camada.clone()}
+     let novo_mix=luzes_pedido(luzes,nova_camada)
+     cor_exr.rota_visor=if revisao {0} else {rota}
+     let video_pronto=!exr_a && !eh_abc && video_cor_ativa(inf,s,cor_exr)
+     let vista_video_mudou=s.stops!=exposicao_anterior || s.canal!=canal_anterior ||
+        s.hdr_tm!=tm_anterior || s.ocio_video!=ocio_video_anterior || cor_alterada
+     if !exr_a && (vista_video_mudou || s.video_cor_pronta!=video_pronto) {
+        cache_previa=Map.new<u64,Vec<u8>>()
+        recebido=std.u64.MAX
+        decodificado=std.u64.MAX
+     }
+     s.video_cor_pronta=video_pronto
+     if vista_video_mudou {
+        if temporal.cor_pronta || video_cor_ativa(temporal.info,s,cor_exr) {temporal.quadro=std.u64.MAX}
+        if ref_b.cor_pronta || video_cor_ativa(ref_b.info,s,cor_exr) {ref_b.quadro=std.u64.MAX}
+        if ant_b.cor_pronta || video_cor_ativa(ant_b.info,s,cor_exr) {ant_b.quadro=std.u64.MAX}
+        takes_recarregar_cor(mut grade,s,cor_exr)
+     }
+     if camada_anterior!=camada_a || s.stops!=exposicao_anterior || cor_alterada || novo_mix!=mix {
+        if exr_a {
+            analise_exr_fechar(mut analise_exr_fila)
+            analise_ate=0
+            grao_exr_invalidar(mut grao_exr)
+            curvas=Curvas {}
+            revisao_fora_limpar(mut rev)
+        }
+        if cor_alterada {rev.cor=revisao_copiar_cor(cor_exr)}
+        if exr_a {
+           ao_vivo_cancelar(mut ao_vivo)
+           s.estab=Estab {}
+           let mudou_camada=camada!=nova_camada
+           camada=nova_camada.clone()
+           if mudou_camada && rev.fonte_total>0 && qc_rodando {
+              revisao_fechar(mut rev,mut s)
+              revisao_qc_iniciar(mut rev,arquivo,s.total,camada)
+              revisao_fora_limpar(mut rev)
+           }
+           mix=novo_mix.clone()
+           cache_previa=Map.new<u64,Vec<u8>>()
+           recebido=std.u64.MAX
+           decodificado=std.u64.MAX
+           sonda_limpar(mut sonda)
+           cripto.quadro=std.u64.MAX
+        }
+        if video_is_exr(temporal.caminho) {temporal.quadro=std.u64.MAX}
+        if video_is_exr(ref_b.caminho) {ref_b.quadro=std.u64.MAX}
+        if video_is_exr(ant_b.caminho) {ant_b.quadro=std.u64.MAX}
+     }
+     let agora = agora_ms(mut contagem,ticks_por_ms)
+     emenda_atualizar(mut emendas_job,mut corte)
+     if download_atualizar(mut job_download) {
+        if job_download.handle==0 {
+           aviso_quadro=download_texto(job_download,s.idioma_en)
+           fim_aviso=agora+7000.0
+        }
+        sujo=true
+     }
+     if !job_exportar.pronta && exportar_atualizar(mut job_exportar) {
+        aviso_quadro=exportar_texto(job_exportar)
+        fim_aviso=agora+3500.0
+        sujo=true
+     }
+     if faixas_legenda_atualizar(mut faixas) {
+        sujo=true
+        if !faixas.job.erro.is_empty() {aviso_quadro=faixas.job.erro.clone();fim_aviso=agora+3500.0}
+     }
+     if !aviso_quadro.is_empty() && agora >= fim_aviso {aviso_quadro = ""; sujo = true}
+     if medida.fim > 0.0 && agora >= medida.fim {
+        std.sys.Stdio.write_out("${medida.quadros} quadros em $medir s\n")?
+        if metricas {
+           let tempos:Vec<str>=[]
+           for t in intervalos {tempos.push("$t")}
+           let lista_us=std.text.join(tempos,",")
+           std.sys.Stdio.write_out("rota=$rota acelerados=$total_gpu cache=$total_hits tela=${w}x$h intervalos_us=$lista_us\n")?
+        }
+        sair = true
+        break
+     }
+     let quer_qc=s.qc_ativo && !s.leve && !s.proxy
+     if quer_qc!=qc_rodando && !revisao && !eh_abc && s.total>0 && !captura && medir==0.0 {
+        qc_rodando=quer_qc
+        if quer_qc {revisao_qc_iniciar(mut rev,arquivo,s.total,camada)}
+        else {fechar_video(rev.qc);rev.qc=0}
+     }
+     if revisao_receber(mut rev,mut s,mut curvas) {sujo=true}
+     if rev.repetir is .Some(_) && !rev.contra.is_empty() && fonte_b!=rev.contra {
+        let nova_ref=comparacao_abrir(rev.contra,info_comparacao(rev.contra,cor_exr))
+        if nova_ref.total==0 {
+           aviso_quadro="Não foi possível abrir a referência da revisão."
+           fim_aviso=agora+3500.0
+           revisao_fechar(mut rev,mut s)
+        } else {
+           fechar_video(ref_b.stream)
+           ref_b=move nova_ref
+           fonte_b=rev.contra.clone()
+           s.modo=1
+        }
+     }
+     if rev.qc!=0 && (inf.hw_codec==2 || inf.hw_codec==3) && inf.w>=3840 && inf.h>=2160 {
+        let ocupado=revisao_ceder(inf,s.tocando,ref_b.total>0 && (s.modo!=0 || !curvas.reg_a.is_empty() || !curvas.caixa.is_empty()))
+        let classe:u32=if ocupado {64} else {16384}
+        if RevisaoWin.classe(rev.qc>>32)!=classe {
+           let _=RevisaoWin.prioridade(rev.qc>>32,classe)
+        }
+     }
+     let (loop_ini,loop_fim)=rev.repetir ?? (s.ini,s.fim)
+     let voltou_video=false
+     let vel = transporte_velocidade(s.marcha)
+     let passo = transporte_passo_ms(s.fps,vel)
+     // Only an external move invalidates the audio cursor. A decoder that
+     // falls behind must catch up to the samples already played.
+     let moveu=transporte_moveu(antes,s.quadro,audio!=0,som_ordinal)
+     if moveu || marcha!=s.marcha || !s.tocando || s.mudo {
+        if audio!=0 {parar_audio(audio);audio=0}
+     }
+     if audio!=0 && volume_antes!=s.volume {
+        if audio_tempo(audio) is .None {parar_audio(audio);audio=0}
+        else {audio_volume(audio,s.volume)}
+     }
+     let com_som=s.tocando && !s.mudo && !faixas.audios.is_empty() && transporte_audio(true,s.marcha)
+     let tocar_aqui=com_som && audio==0 && (moveu || !tocava || marcha!=s.marcha)
+     let tempo_audio:Option<f64>=if com_som && audio!=0 {audio_tempo(audio)} else {.None}
+     let avanco_som=false
+     let emenda=rev.repetir is .None && corte.arquivos.len()>1 && s.fim+1==s.total && s.ini==0
+     if !s.tocando {proximo=0.0}
+     else if tempo_audio is .Some(tempo) {
+        let alvo=transporte_alvo_audio(tempo,s.fps)
+        let fim=transporte_acao_fim(alvo,loop_fim,emenda)
+        let espera=transporte_acordar_audio(alvo,tempo,s.fps,vel)
+        proximo=agora+std.f64.clamp(espera*1000.0,1.0,passo)
+        if fim==2 {
+           arquivo=passo_corte(mut corte,true,true)
+           trocar=true
+           break
+        } else if fim==1 {
+           voltou_video=loop_ini==0
+           s.quadro=loop_ini
+           parar_audio(audio)
+           audio=0
+           proximo=agora+passo
+        } else if recebido==s.quadro && alvo>s.quadro {
+           avanco_som=true
+           s.quadro=alvo
+        }
+     } else if tocar_aqui || !tocava || marcha!=s.marcha || proximo==0.0 {proximo=agora+passo}
+     else if agora>=proximo && (recebido==s.quadro || (video_parcial.quadro==std.u64.MAX && !ao_vivo.sujos.contains(ao_vivo_chave(seq,s.quadro)))) {
+       if transporte_reiniciar_faixa(s.quadro,loop_ini,loop_fim) {
+          if emenda {
+             arquivo=passo_corte(mut corte,true,true)
+             trocar=true
+             break
+          }
+          voltou_video=loop_ini==0 && recebido==loop_fim
+          s.quadro=loop_ini
+          if audio!=0 {parar_audio(audio);audio=0}
+       } else {s.quadro+=1}
+       proximo+=passo
+       if proximo+passo<agora {proximo=agora+passo}
+     }
+     som_ordinal=s.quadro
+     let proxy_permitido=!eh_abc && !exr_a && !s.video_cor_pronta &&
+         !revisao && rev.folha.is_empty() && s.modo==0 && !diferenca_versao &&
+         fs.ativo==0 && !s.estab.ativo && !takes_visivel(grade) &&
+         s.diag==0 && !s.scopes && s.canal==0 && s.stops==0.0 &&
+         curvas.caixa.is_empty() && curvas.reg_a.is_empty() &&
+         !captura && !capturar_mcp
+     let (pw,ph)=video_proxy_tamanho(inf,proxy_permitido && video_proxy_pedido(s))
+     if modo_decoder!=s.decodificador {
+        video_parcial_limpar(mut video_parcial)
+        modo_decoder=s.decodificador.clone()
+        gpu_disponivel=true
+        cache_previa=Map.new<u64,Vec<u8>>()
+        recebido=std.u64.MAX
+        decodificado=std.u64.MAX
+     }
+     if pw!=proxy_w || ph!=proxy_h {
+        video_parcial_limpar(mut video_parcial)
+        proxy_w=pw
+        proxy_h=ph
+        let dimensoes=if pw>0 {pw.to_u64()*ph.to_u64()} else {iw.to_u64()*ih.to_u64()}
+        pixels=Vec.filled(dimensoes*4,0)
+        cache_previa=Map.new<u64,Vec<u8>>()
+        recebido=std.u64.MAX
+        decodificado=std.u64.MAX
+     }
+     if !eh_abc && s.total>0 && agora>=revisar_ram {
+        orcamento_previa=limite_cache_previa(cache_previa.len()*memoria_custo_previa(pixels.len()))
+        revisar_ram=agora+1000.0
+     }
+     let limite_previa=memoria_slots_previa(orcamento_previa,pixels.len(),s.leve,s.tocando,s.fps,std.u64.saturating_add(std.u64.saturating_sub(loop_fim,loop_ini),1))
+     memoria_limitar_previa(mut cache_previa,limite_previa)
+     let fluxo_som=memoria_fluxo_continuo(com_som,!exr_a && !s.video_cor_pronta && !inf.imagem && !eh_abc && seq.is_empty(),
+         pixels.len(),cache_previa.len(),s.total)
+     let volta_prores=fluxo_som && inf.hw_codec==3 && !revisao && proxy_w==0 && proxy_h==0
+     let volta_normal=proxy_permitido && inf.volta_cfr_zero && inf.total>limite_previa && !cache_previa.contains(0)
+     let pode_preparar_volta=(volta_normal || volta_prores) && s.tocando &&
+         corte.arquivos.len()<=1 && loop_ini==0 && loop_fim+1==inf.total && s.total==inf.total
+     let gpu_volta=gpu_disponivel && video_gpu(inf,modo_decoder)
+     if video_volta.tentou &&
+        (!pode_preparar_volta || !video_volta_confere(video_volta,gpu_volta,proxy_w,proxy_h) ||
+         (!voltou_video && !video_volta_janela(inf,s.quadro,volta_prores))) {video_volta_fechar(mut video_volta)}
+     let q_ao_vivo=ao_vivo_chave(seq,s.quadro)
+     if ao_vivo.leitor!=0 && ao_vivo.alvo!=q_ao_vivo {ao_vivo_cancelar(mut ao_vivo)}
+     if !s.tocando && ao_vivo.alvo==q_ao_vivo && ao_vivo.tentar>0 && VideoWin.relogio()>=ao_vivo.tentar {
+        recebido=std.u64.MAX
+     }
+     let video_async=!mcp_ativo && !exr_a && !eh_abc && !s.video_cor_pronta && !revisao &&
+         !captura && !capturar_mcp && s.modo==0 && s.diag!=5 && !takes_visivel(grade) &&
+         !diferenca_versao
+     if video_parcial.quadro!=std.u64.MAX && (video_parcial.quadro!=s.quadro || !video_async) {
+        video_parcial_limpar(mut video_parcial)
+        fechar_video(stream)
+        stream=0
+        decodificado=std.u64.MAX
+     }
+     if video_async && !s.tocando {video_indice_ler(mut video_indice)}
+     let novo_quadro = s.total > 0 && recebido != s.quadro && ao_vivo.pronto
+     let carregando_ao_vivo=false
+     let antes_analise=agora
+     let antes_pintura=agora
+     let falha_ao_vivo=false
+     if novo_quadro {
+       if eh_abc {
+          if !abc_quadro(mut cena,s.quadro) && captura {erro=1;sair=true;break}
+          if recebido==std.u64.MAX && ref_b.total>0 {abc_proxima_camera(mut cena)}
+       } else if ao_vivo.sujos.contains(q_ao_vivo) {
+          let caminho_atual=if seq.is_empty() {arquivo.clone()} else {seq[s.quadro].clone()}
+          match ao_vivo_ler(mut ao_vivo,caminho_atual,q_ao_vivo,inf,camada,s.stops,cor_exr,mix,mut pixels) {
+             .Espera => {carregando_ao_vivo=true},
+             .Pronto => {
+                ao_vivo.exibido=q_ao_vivo
+                memoria_gravar_previa(mut cache_previa,limite_previa,q_ao_vivo,pixels)
+                aviso_quadro=""
+             },
+             .Falhou => {
+                falha_ao_vivo=true
+                if ao_vivo.exibido!=q_ao_vivo {
+                   for i in 0..pixels.len() {pixels[i]=0}
+                   ao_vivo.exibido=std.u64.MAX
+                }
+                aviso_quadro="Quadro $q_ao_vivo incompleto ou indisponível"
+                fim_aviso=agora+2500.0
+             },
+          }
+       } else if !fluxo_som && memoria_ler_previa(cache_previa,q_ao_vivo,mut pixels) {
+          if medir>0.0 {total_hits+=1}
+       } else {
+          let lido=false
+          let adiantar_a=if exr_a {seq.len()>1 && !revisao && !captura && pixels.len()>=33177600}
+             else {!s.video_cor_pronta && !inf.imagem && !faixas.audios.is_empty()}
+          // A small audio-driven jump can drain the existing decoder. Never
+          // publish a discarded frame or reuse it after a short read.
+          if avanco_som && !exr_a && !s.video_cor_pronta && video_parcial.quadro==std.u64.MAX &&
+             stream!=0 && transporte_drenar(decodificado,s.quadro,true) {
+             while decodificado+1<s.quadro {
+                if !video_consumir(stream,mut pixels,adiantar_a,true) {
+                   decodificado=std.u64.MAX
+                   break
+                }
+                decodificado+=1
+             }
+          }
+          let reposicionar=if exr_a {!exr_continua(circular_exr,decodificado,s.quadro,fim_stream)}
+             else {decodificado == std.u64.MAX || decodificado+1 != s.quadro}
+          if reposicionar && video_parcial.quadro!=s.quadro {
+            stream_indexado=false
+            fechar_video(stream)
+            if exr_a {
+               circular_exr=seq.len()>1 && !revisao && !captura && s.total>limite_previa
+               let (novo_stream, fim) = exr_iniciar_mix(arquivo,seq,s.quadro,inf,camada,s.stops,cor_exr,mix,if revisao {0} else {rota},circular_exr)
+               stream = novo_stream
+               fim_stream = fim
+               stream_gpu=false
+            } else if s.video_cor_pronta {
+               stream=iniciar_video_vista(arquivo,s.quadro,s.fps,inf,s,cor_exr)
+               stream_gpu=false
+            } else {
+               stream_gpu=gpu_volta
+               if voltou_video && pode_preparar_volta {
+                  let pronto=video_volta_trocar(mut video_volta,pixels.len())
+                  if pronto!=0 {
+                     if ler_video(pronto,mut pixels) {
+                        stream=pronto
+                        lido=true
+                     } else {fechar_video(pronto)}
+                  }
+               }
+               if !lido && video_async {
+                  if !s.tocando {video_indice_iniciar(mut video_indice,arquivo,inf,s.quadro)}
+                  if video_indice.pontos.get_cloned(s.quadro) is .Some(pts) {
+                     stream=iniciar_video_indice(arquivo,s.quadro,s.fps,inf,stream_gpu,proxy_w,proxy_h,pts)
+                     stream_indexado=true
+                  } else {stream=iniciar_video_reproducao(arquivo,s.quadro,s.fps,inf,stream_gpu,proxy_w,proxy_h)}
+               } else if !lido {stream=iniciar_video_reproducao(arquivo,s.quadro,s.fps,inf,stream_gpu,proxy_w,proxy_h)}
+            }
+          }
+          let falhou_gpu=false
+          // Prepare the display while the decoder is opening the source.
+          if dispositivo_pendente && stream!=0 {
+             Win.preparar_gpu(if rota==2 {1} else {0})
+             dispositivo_pendente=false
+          }
+          if !lido && video_async && reposicionar {
+             if !stream_indexado && video_parcial.quadro==s.quadro && video_parcial.usados==0 &&
+                video_indice.pontos.get_cloned(s.quadro) is .Some(pts) {
+                fechar_video(stream)
+                stream=iniciar_video_indice(arquivo,s.quadro,s.fps,inf,stream_gpu,proxy_w,proxy_h,pts)
+                stream_indexado=true
+             }
+             let resultado=video_parcial_ler(mut video_parcial,stream,s.quadro,mut pixels)
+             if resultado is .Falhou ||
+                (resultado is .Espera && stream_indexado && VideoWin.relogio()-video_parcial.inicio>5000) {
+                video_parcial_limpar(mut video_parcial)
+                if stream_gpu || stream_indexado {
+                   falhou_gpu=stream_gpu && !stream_indexado
+                   stream_indexado=false
+                   stream_gpu=false
+                   video_indice_falhar(mut video_indice)
+                   fechar_video(stream)
+                   stream=iniciar_video_reproducao(arquivo,s.quadro,s.fps,inf,false,proxy_w,proxy_h)
+                   resultado=video_parcial_ler(mut video_parcial,stream,s.quadro,mut pixels)
+                   if resultado is .Falhou {video_parcial_limpar(mut video_parcial)}
+                }
+             }
+             if resultado is .Espera {carregando_ao_vivo=true}
+             lido=resultado is .Pronto
+          } else if !lido {
+             let (ok,novo_stream,sem_gpu)=video_ler_reproducao(stream,adiantar_a,stream_gpu,arquivo,s.quadro,s.fps,inf,proxy_w,proxy_h,mut pixels)
+             lido=ok
+             falhou_gpu=sem_gpu
+             stream=novo_stream
+          }
+          if falhou_gpu {
+             gpu_disponivel=false
+             stream_gpu=false
+             cache_previa=Map.new<u64,Vec<u8>>()
+          }
+          if !carregando_ao_vivo {
+          if !lido {
+             if ao_vivo.processo!=0 {
+                fechar_video(stream)
+                stream=0
+                decodificado=std.u64.MAX
+                ao_vivo.sujos.insert(q_ao_vivo,true)
+                carregando_ao_vivo=true
+             } else {
+             if rev.repetir is .None {
+                if exr_a {std.sys.Stdio.eprintln("Não foi possível decodificar o quadro EXR.")}
+                else if s.video_cor_pronta {std.sys.Stdio.eprintln("Falha na cor do vídeo. Confira Python, NumPy e OCIO.")}
+                erro = 1; sair = true; break
+             }
+             fechar_video(stream)
+             stream=0
+             decodificado=std.u64.MAX
+             for i in 0..pixels.len() {pixels[i]=0}
+             aviso_quadro="Quadro ${revisao_numero(seq,s.quadro)} ilegível"
+             fim_aviso=agora+1000.0
+             }
+          } else {
+             decodificado=s.quadro
+             ao_vivo.exibido=q_ao_vivo
+             if !fluxo_som || (s.modo==0 && s.total<=limite_previa && !cache_previa.contains(q_ao_vivo)) {
+                memoria_gravar_previa(mut cache_previa,limite_previa,q_ao_vivo,pixels)
+             }
+          }
+          }
+       }
+       if !carregando_ao_vivo {
+       if trace_av {antes_analise=agora_ms(mut contagem,ticks_por_ms)}
+       if !falha_ao_vivo && s.estab.ativo && !revisao && !eh_abc {
+          if exr_a {
+             let fonte=registro_exr_atual(arquivo,seq,s.quadro,camada,mix,iw,ih)
+             estab_seguir_exr(mut s.estab,mut registro,fonte,s.quadro)
+          } else if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {estab_seguir(mut s.estab,v.view_of(),iw,ih,s.quadro)}
+          else {estab_seguir(mut s.estab,pixels,iw,ih,s.quadro)}
+       }
+       if !falha_ao_vivo && !eh_abc && !revisao && proxy_w==0 {
+          if exr_a && (s.quadro==0 || s.quadro+1==s.total) {
+             let fonte=registro_exr_atual(arquivo,seq,s.quadro,camada,mix,iw,ih)
+             curvas_contra_exr(mut curvas,s,mut registro,fonte,fonte_numero(seq,s.quadro))
+          }
+          if exr_a && (mcp_ativo || s.diag==5 || s.diag==8 || s.diag==9) {
+             let falta=curvas.indice!=s.quadro && !((s.quadro==0 || curvas.pares.contains(s.quadro)) &&
+                (s.quadro+1==s.total || curvas.pares.contains(s.quadro+1)))
+             if s.tocando {
+                analise_ate=std.num.max(analise_ate,s.quadro)
+                if analise_exr_fila.handle==0 && (falta || curvas.indice<analise_ate) {
+                   let alvo_grade=analise_exr_proxima(curvas.indice,s.quadro,analise_ate)
+                   let f=analise_exr_fonte(arquivo,seq,alvo_grade,camada,mix)
+                   analise_exr_iniciar(mut analise_exr_fila,f,seq,alvo_grade)
+                }
+             } else if falta && (analise_exr_fila.handle==0 || s.quadro<analise_exr_fila.atual || s.quadro>=analise_exr_fila.fim) {
+                analise_exr_fechar(mut analise_exr_fila)
+                let f=analise_exr_fonte(arquivo,seq,s.quadro,camada,mix)
+                let g=analise_exr_grade(f)
+                curvas_grade(mut curvas,move g,s.quadro)
+             }
+          }
+          // The video QC worker already computes the consecutive pairs.
+          // Keep interactive analysis for manual steps and diagnostic views.
+          let temporal_visor=!exr_a && (s.diag==5 || s.diag==8 || s.diag==9 ||
+             (mcp_ativo && !(s.tocando && rev.qc_temporal && rev.qc!=0 && rev.qc_erro.is_empty() &&
+                s.quadro<=CURVAS_LIMITE && !s.video_cor_pronta)))
+          if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+             if temporal_visor {curvas_tempo(mut curvas,v.view_of(),iw,ih,s.quadro)}
+             if !exr_a {curvas_contra(mut curvas,s,v.view_of(),iw,ih,arquivo,fonte_numero(seq,s.quadro))}
+             medidas_par(mut curvas,mut rev,s,v.view_of(),iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,!exr_a && !video_is_exr(ref_b.caminho))
+          } else {
+             if temporal_visor {curvas_tempo(mut curvas,pixels,iw,ih,s.quadro)}
+             if !exr_a {curvas_contra(mut curvas,s,pixels,iw,ih,arquivo,fonte_numero(seq,s.quadro))}
+             medidas_par(mut curvas,mut rev,s,pixels,iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,!exr_a && !video_is_exr(ref_b.caminho))
+          }
+       }
+       recebido = s.quadro
+       sujo = true
+       }
+     }
+     if medir_gesto && !novo_quadro && recebido==s.quadro && proxy_w==0 && !eh_abc && !revisao {
+        if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+           medidas_par(mut curvas,mut rev,s,v.view_of(),iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,!exr_a && !video_is_exr(ref_b.caminho))
+        } else {medidas_par(mut curvas,mut rev,s,pixels,iw,ih,seq,mut ref_b,analise_exr_fonte(arquivo,seq,s.quadro,camada,mix),camada,cor_exr,!exr_a && !video_is_exr(ref_b.caminho))}
+     }
+     let exr_pendente=exr_a && s.total>0 &&
+        (!ao_vivo.pronto || carregando_ao_vivo || falha_ao_vivo || ao_vivo.sujos.contains(q_ao_vivo))
+     if !s.tocando {analise_ate=s.quadro}
+     if !exr_pendente && analise_exr_fila.handle!=0 {
+        for _ in 0..4 {
+           if !analise_exr_atualizar(mut analise_exr_fila,mut curvas,analise_ate) {break}
+           sujo=true
+        }
+     }
+     if curvas.grao_quadro!=s.quadro && curvas.grao!="null" {curvas.grao="null";sujo=true}
+     if grao_exr.inicio!=0 || exr_a || video_is_exr(ref_b.caminho) {
+        if medir_gesto {grao_exr_invalidar(mut grao_exr)}
+        if !revisao && curvas.b!=ref_b.caminho {curvas_limpar(mut curvas,mut rev,ref_b.caminho)}
+        let pronto=!curvas.reg_a.is_empty() && s.total>0 && recebido==s.quadro &&
+           !exr_pendente && !eh_abc && !revisao && proxy_w==0
+        let misto=ref_b.total>0 && exr_a!=video_is_exr(ref_b.caminho)
+        let fa=if pronto {analise_exr_fonte(arquivo,seq,s.quadro,camada,mix)} else {AnaliseExrFonte {}}
+        let fb=AnaliseExrFonte {}
+        if pronto && !misto && ref_b.total>0 {
+           let q=comparacao_indice(seq,ref_b.serie,s.total,ref_b.total,s.quadro)
+           fb=analise_exr_fonte(ref_b.caminho,ref_b.serie,q,camada,"")
+        }
+        if grao_exr_atualizar(mut grao_exr,mut curvas,fa,fb,s.quadro,pronto && !misto) {sujo=true}
+        if pronto && misto && !s.tocando && !curvas.reg_a.is_empty() &&
+           (curvas.grao_quadro!=s.quadro || medir_gesto) {
+           if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+              medidas_par(mut curvas,mut rev,s,v.view_of(),iw,ih,seq,mut ref_b,fa,camada,cor_exr,true)
+           } else {medidas_par(mut curvas,mut rev,s,pixels,iw,ih,seq,mut ref_b,fa,camada,cor_exr,true)}
+           sujo=true
+        }
+     }
+     let erro_exr_pendente="Quadro EXR em atualização ou indisponível. Tente novamente."
+     if capturar_mcp && exr_pendente {
+        capturar_mcp=false
+        if !mcp_erro(erro_exr_pendente) {sair=true;break}
+     }
+     if s.ficha.aberta {
+        let mudou=if seq.is_empty() {ficha_atualizar(mut s.ficha,midia_notas)}
+                  else {ficha_atualizar(mut s.ficha,seq[s.quadro])}
+        if mudou {sujo=true}
+     }
+     if com_som && audio==0 && s.quadro==recebido && !carregando_ao_vivo {
+        audio = tocar_audio(arquivo,s.quadro.to_f64()/s.fps,s.volume,vel,faixas.audio)
+     }
+     if exr_a && !captura && !revisao && !s.tocando && !diferenca_versao && s.modo==0 && fs.ativo==0 && !takes_visivel(grade) {
+        let path=if seq.is_empty() {arquivo.clone()} else {seq[s.quadro].clone()}
+        if cripto.quadro!=s.quadro && !cripto.ids.is_empty() && !meta_a.criptos.is_empty() {
+           cripto.mascara.clear()
+           let _=cripto_exr(mut cripto,"refresh",s.quadro,path,camada,meta_a.criptos[cripto.conjunto],0,0,iw,ih)
+           sujo=true
+        }
+        if sonda.job!=0 || (s.visor.mouse_x>=0 && s.visor.mouse_y>=0 && !s.cinema && !s.visor.ajuda) {
+           if sonda_atualizar(mut sonda,s.quadro,path,camada,mix,iw,ih) {sujo=true}
+        }
+     } else if sonda.quadro!=std.u64.MAX {sonda_limpar(mut sonda)}
+     if sujo && video_parcial.quadro==std.u64.MAX {
+       Win.area(j,mut rect)
+       if rect[2] > 0 && rect[3] > 0 {w = rect[2]; h = rect[3]}
+       if s.checklist.aberto && !revisao && !eh_abc && s.total>0 {
+          medidas_lista(mut s,rev,seq)
+          checklist_atualizar(mut s,ChecklistFonte {arquivo:arquivo.clone(),seq:seq.clone(),info:inf,camada:camada.clone(),cor:cor_exr.clone(),mix:mix.clone(),fonte_b:fonte_b.clone(),pedido:!curvas.caixa.is_empty()})
+       }
+       s.subtitulo=if !takes_visivel(grade) {faixas_legenda_texto(faixas,s.quadro.to_f64()/s.fps)} else {""}
+       s.limites_qc=curvas.caixa.clone()
+       s.grao_qc=curvas.reg_a.clone()
+       s.grao_qc_b=curvas_grao_b(curvas)
+       s.texto_qc=medida_info(curvas,s)
+       takes_atualizar(mut grade,s.quadro,s,cor_exr)
+       if s.monitor {
+          let vel_txt=transporte_velocidade(s.marcha)
+          let usados=cache_previa.len()*memoria_custo_previa(pixels.len())/1048576
+          let tipo=if s.leve {"Leve"} else {"Normal"}
+          s.texto_monitor="$tipo  ·  $iw × $ih  ·  ${barra_fps(s.fps)}  ·  ${vel_txt}×  ·  Cache $usados MiB"
+       }
+       let modo = if eh_abc && cena.vista==0 {0} else {s.modo}
+       let mostrar_temporal=s.diag==5 && !eh_abc && !revisao && !takes_visivel(grade) && s.total>0
+       if mostrar_temporal {
+          if temporal.total==0 {temporal=comparacao_abrir(arquivo,inf)}
+          let previo=if s.quadro>0 {s.quadro-1} else {0}
+          if !comparacao_ler(mut temporal,previo,camada,s,cor_exr) {
+             aviso_b="Quadro anterior indisponível"
+             if captura {erro=1;sair=true;break}
+          }
+       } else if temporal.total>0 {
+          fechar_video(temporal.stream)
+          temporal=Comparacao {info:video_empty()}
+       }
+       let usando_anterior = !eh_abc && diferenca_versao && !s.tocando && ant_b.total > 0
+       let alvo = 0
+       if usando_anterior {
+          alvo = fonte_indice(ant_b.serie,ant_b.total,fonte_numero(seq,s.quadro))
+          if comparacao_ler(mut ant_b,alvo,camada,s,cor_exr) {modo = 3}
+          else {aviso_b = "Não foi possível ler a versão anterior"}
+       }
+       if !usando_anterior && modo > 0 && ref_b.total > 0 && (revisao || modo != 3 || !s.tocando) {
+          alvo = comparacao_indice(seq,ref_b.serie,s.total,ref_b.total,s.quadro)
+          if !comparacao_ler(mut ref_b,alvo,camada,s,cor_exr) {
+             if revisao || captura {erro = 1; sair = true; break}
+             aviso_b = "Não foi possível ler o quadro da fonte B"
+             modo = 0
+          }
+       }
+       if medir > 0.0 && !captura && medida.fim == 0.0 {
+          let inicio = agora_ms(mut contagem,ticks_por_ms)
+          let _=medicao_iniciar(mut medida,inicio,medir)
+          s.tocando = s.total > 1
+          if s.tocando {
+             proximo = inicio+passo
+             if !s.mudo && audio==0 && !faixas.audios.is_empty() && transporte_audio(true,s.marcha) {
+                audio=tocar_audio(arquivo,s.quadro.to_f64()/s.fps,s.volume,vel,faixas.audio)
+                som_ordinal=s.quadro
+             }
+          }
+       }
+       let n = if s.total==0 {0} else {fonte_numero(seq,s.quadro)}
+       let nome = if exr_a {"$nome_base  ·  $camada"} else if nome_base.is_empty() {"Pulse"} else {nome_base.clone()}
+       if !corte.arquivos.is_empty() {nome="${corte.indice+1} / ${corte.arquivos.len()}   ·   $nome"}
+       if caneta.ligada {nome=if caneta.trecho {"Caneta no trecho  ·  $nome"} else {"Caneta  ·  $nome"}}
+       if !salvar_cli.is_empty() {
+          if !salvar_estado(mut doc,salvar_cli,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b) {erro=1;sair=true;break}
+          salvar_cli=""
+       }
+       if trace_av {antes_pintura=agora_ms(mut contagem,ticks_por_ms)}
+       let estado_rev=revisao_texto(rev)
+       let rotulo = if !estado_rev.is_empty() {"$estado_rev   |   $nome"} else if aviso_b.is_empty() {nome.clone()} else {"$aviso_b   |   $nome"}
+       let mascara=if !s.tocando && !usando_anterior && modo==0 && fs.ativo==0 && cripto.quadro==s.quadro {
+          cripto.mascara.view_of()
+       } else {[]}
+       let dica_cripto=cripto_texto(cripto,meta_a.criptos,s.tocando)
+       let cor_tela=if exr_a {meta_a.cor.clone()} else {rotulo_cor_video(inf,s,cor_exr)}
+       let sobre=SobreVisor {menu:menu_molde(menu),extras:menu_extras,itens:if menu.aberto {
+          menu_itens_ociosos(menu.pagina,s,menu_dados(s,meta_a,camada_a,exr_a,revisao,ref_b.total,recebido,arquivo,menu,menu_extras,inf,!rev.origem.is_empty(),cor_exr.desligada),meta_a.camadas,fs,faixas,ocio,ocio_job.ativo)
+       } else {[]}}
+       let aviso_visivel=if job_download.handle!=0 {download_texto(job_download,s.idioma_en)} else {aviso_quadro.clone()}
+       let quadro_pintado = if !rev.folha.is_empty() && !s.visor.ajuda {
+          revisao_pintar(j,s,rev,seq,w,h,captura || capturar_mcp,destino,sobre)
+       } else if mostrar_temporal && temporal.quadro!=std.u64.MAX {
+          let dif=if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {v.slice(0,v.len())} else {pixels.slice(0,pixels.len())}
+          colorir_temporal(mut dif,temporal.pixels)
+          pintar_tela(mut render,j,s,rotulo,dif,ref_b,false,0,w,h,iw,ih,captura || capturar_mcp,destino,fs,aviso_visivel,doc,n,exr_a,cor_tela,grade,cena,eh_abc,sobre,luzes,camada,sonda,mascara,dica_cripto,rev,(0,0),seq)
+       } else if usando_anterior && modo == 3 {
+          if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+             pintar_tela(mut render,j,s,rotulo,v.view_of(),ant_b,revisao,modo,w,h,iw,ih,captura || capturar_mcp,destino,fs,aviso_visivel,doc,n,exr_a,cor_tela,grade,cena,eh_abc,sobre,luzes,camada,sonda,mascara,dica_cripto,rev,(0,0),seq)
+          } else {pintar_tela(mut render,j,s,rotulo,pixels,ant_b,revisao,modo,w,h,iw,ih,captura || capturar_mcp,destino,fs,aviso_visivel,doc,n,exr_a,cor_tela,grade,cena,eh_abc,sobre,luzes,camada,sonda,mascara,dica_cripto,rev,(0,0),seq)}
+       } else if cache_previa.get_view(ao_vivo_chave(seq,s.quadro)) is .Some(v) {
+          pintar_tela(mut render,j,s,rotulo,v.view_of(),ref_b,revisao,modo,w,h,iw,ih,captura || capturar_mcp,destino,fs,aviso_visivel,doc,n,exr_a,cor_tela,grade,cena,eh_abc,sobre,luzes,camada,sonda,mascara,dica_cripto,rev,(proxy_w,proxy_h),seq)
+       } else {
+          pintar_tela(mut render,j,s,rotulo,pixels,ref_b,revisao,modo,w,h,iw,ih,captura || capturar_mcp,destino,fs,aviso_visivel,doc,n,exr_a,cor_tela,grade,cena,eh_abc,sobre,luzes,camada,sonda,mascara,dica_cripto,rev,(proxy_w,proxy_h),seq)
+       }
+       if trace_av && novo_quadro && recebido==s.quadro && quadro_pintado.apresentou {
+          let t=agora_ms(mut contagem,ticks_por_ms)
+          let relogio=if audio!=0 {audio_tempo(audio) ?? -1.0} else {-1.0}
+          let ativo:i32=if s.tocando {1} else {0}
+          let gpu:i32=if render.usado {1} else {0}
+          let escopo:i32=if s.scopes {1} else {0}
+          let estabilizado:i32=if s.estab.ativo {1} else {0}
+          let grao:i32=if !curvas.reg_a.is_empty() {1} else {0}
+          let dados_qc=rev.medidas.len()
+          let escolhido_audio=tempo_audio ?? -1.0
+          let indice_b=ref_b.quadro
+          std.sys.Stdio.eprintln("AV $t $ativo $n $relogio $gpu $modo $escopo $estabilizado $grao $dados_qc $indice_b $escolhido_audio ${antes_analise-agora} ${antes_pintura-antes_analise} ${t-antes_pintura}")
+       }
+       if medida.fim > 0.0 && novo_quadro {
+          if !quadro_pintado.apresentou {erro = 1; sair = true; break}
+          let apresentado_ms=agora_ms(mut contagem,ticks_por_ms)
+          if apresentado_ms<=medida.fim && metricas {
+             if render.usado {total_gpu+=1}
+             if ultimo_ms>0.0 {intervalos.push(std.f64.round((apresentado_ms-ultimo_ms)*1000.0).to_u64())}
+             ultimo_ms=apresentado_ms
+          }
+          medicao_contar(mut medida,apresentado_ms)
+       }
+       if capturar_mcp {
+          capturar_mcp=false
+          let respondeu=if quadro_pintado.raw.is_empty() {
+             mcp_erro("Não foi possível ler todos os pixels da captura.")
+          } else {mcp_responder("PNG",png(quadro_pintado.raw,w,h))}
+          if !respondeu {sair=true;break}
+       }
+       if captura {
+          fechar_video(stream)
+          stream = 0
+          if quadro_pintado.raw.is_empty() {
+             std.sys.Stdio.eprintln("Não foi possível ler todos os pixels da captura.")
+             erro=1
+          } else {std.sys.Fs.write(foto,png(quadro_pintado.raw,w,h))?}
+          sair = true
+       }
+       sujo = false
+     }
+     if sair {break}
+     // A primeira varredura do diretório ainda não indica um EXR incompleto.
+     if mcp_confirmar && (ao_vivo.pronto || agora>=prazo_inicial_exr) {
+        mcp_confirmar = false
+        let respondeu=if exr_pendente {mcp_erro(erro_exr_pendente)}
+           else {mcp_ok(estado_revisao(mcp_estado_completo(s,arquivo,fonte_b,seq,iw,ih,modo_b,grade,corte,job_exportar,camada,meta_a,cor_exr,cena),rev,seq,s,faixas))}
+        if !respondeu {sair = true;break}
+     }
+     if voltou_video {video_volta_fechar(mut video_volta)}
+     else if pode_preparar_volta && recebido==s.quadro && video_volta_janela(inf,s.quadro,volta_prores) {
+        video_volta_preparar(mut video_volta,arquivo,inf,gpu_volta,proxy_w,proxy_h)
+     }
+     let prazo_frame=if video_parcial.quadro!=std.u64.MAX {agora+1.0} else if carregando_ao_vivo {0.0} else {proximo}
+     let vencimento = if medida.fim == 0.0 {prazo_frame} else if prazo_frame == 0.0 {medida.fim} else {std.num.min(medida.fim,prazo_frame)}
+     if !aviso_quadro.is_empty() {
+        vencimento = if vencimento == 0.0 {fim_aviso} else {std.num.min(vencimento,fim_aviso)}
+     }
+     if !job_exportar.pronta || faixas.job.ativo || s.ficha.handle!=0 || job_download.handle!=0 {
+        vencimento=if vencimento==0.0 {agora+25.0} else {std.num.min(vencimento,agora+25.0)}
+     }
+     if rev.qc!=0 || rev.proc!=0 || rev.folha_proc!=0 || emendas_job.handle!=0 || emenda_pendente(corte) {
+        vencimento=if vencimento==0.0 {agora+25.0} else {std.num.min(vencimento,agora+25.0)}
+     }
+     if ao_vivo.processo!=0 {
+        let passos=if ao_vivo.leitor!=0 {5.0} else {35.0}
+        vencimento=if vencimento==0.0 {agora+passos} else {std.num.min(vencimento,agora+passos)}
+     }
+     if video_indice.handle!=0 && !s.tocando {
+        vencimento=if vencimento==0.0 {agora+25.0} else {std.num.min(vencimento,agora+25.0)}
+     }
+     if sonda.job!=0 {
+        vencimento=if vencimento==0.0 {agora+5.0} else {std.num.min(vencimento,agora+5.0)}
+     }
+     if analise_exr_fila.handle!=0 && analise_exr_fila.atual<=analise_ate {
+        vencimento=if vencimento==0.0 {agora+5.0} else {std.num.min(vencimento,agora+5.0)}
+     }
+     if grao_exr.inicio!=0 {
+        vencimento=if vencimento==0.0 {agora+10.0} else {std.num.min(vencimento,agora+10.0)}
+     }
+     if !cache_previa.is_empty() {
+        vencimento=if vencimento==0.0 {revisar_ram} else {std.num.min(vencimento,revisar_ram)}
+     }
+     if ocio_job.ativo {vencimento=if vencimento==0.0 {agora+25.0} else {std.num.min(vencimento,agora+25.0)}}
+     let restante = if vencimento == 0.0 {-1.0} else {std.num.max(0.0,vencimento-agora_ms(mut contagem,ticks_por_ms))}
+     let espera=if mcp_ativo {if restante<0.0 {20.0} else {std.num.min(20.0,restante)}} else {restante}
+     if !esperar_janela(timer,mut prazo,espera) {erro = 1; sair = true}
+   }
+   ao_vivo_fechar(mut ao_vivo)
+   analise_exr_fechar(mut analise_exr_fila)
+   grao_exr_fechar(mut grao_exr)
+   revisao_liberar(mut rev,mut s)
+   ficha_cancelar(mut s.ficha)
+   registro_fechar(mut registro)
+   legenda_cancelar(mut faixas.job)
+   sonda_limpar(mut sonda)
+   takes_fechar_leitores(mut grade)
+   legenda_cancelar(mut ocio_job)
+   if !revisao && erro==0 && !prefs_path.is_empty() {
+      lembrar_geometria_player(j,mut prefs)
+      gravar_prefs(mut prefs,prefs_path,s,nome_abs,mudo_cli)
+   }
+   video_volta_fechar(mut video_volta)
+   fechar_video(video_indice.handle)
+   fechar_video(ref_b.stream)
+   fechar_video(ant_b.stream)
+   fechar_video(temporal.stream)
+   fechar_video(stream)
+   if audio != 0 {parar_audio(audio)}
+ }
+ if da_fila && erro != 0 && !captura {
+    fila.aviso = "Não foi possível abrir o par A/B no quadro da revisão."
+    tela_fila = true
+    sair = false
+    erro = 0
+ }
+ if sair || !tela_fila {break}
+ da_fila = false
+ if carregar_fila {
+    fila = fila_nova()
+    let carregado = fila_listar(mut fila,relatorio)
+    if item is .Some(shot) {
+       if shot >= fila.shots.len() {
+          std.sys.Stdio.eprintln("--item está fora da lista do relatório.")
+          erro = 2
+          break
+       }
+    }
+    if carregado && !fila.shots.is_empty() {let _ = fila_selecionar(mut fila,item ?? 0)}
+    else if captura {
+       std.sys.Stdio.eprintln(fila.aviso)
+       erro = 1
+       break
+    }
+    carregar_fila = false
+    item = .None
+    if !janela_oculta && !captura {Win.exibir(j,5)}
+ }
+ let saida = interagir_fila(j,mut fila,foto,pedido_alerta)?
+ pedido_alerta = .None
+ match saida {
+    .Fechar => {sair = true}
+    .Erro => {erro = 1; sair = true}
+    .Arquivo(soltos) => {
+       let solto = if soltos.is_empty() {""} else {soltos[0].clone()}
+       if soltos.len() > 1 {
+          match takes_abrir(soltos) {
+             .Ok(aberta) => {
+                grade = move aberta
+                arquivo = solto
+                fonte_b = ""
+                s = novo()
+                s.decodificador=prefs.decodificador.clone()
+                tela_fila = false
+             }
+             .Err(aviso) => {fila.aviso = aviso}
+          }
+       } else if indice_fila(solto) {
+          relatorio = solto
+          carregar_fila = true
+       } else if !solto.is_empty() {
+          fila = fila_nova()
+          arquivo = solto
+          fonte_b = ""
+          s = novo()
+          s.decodificador=prefs.decodificador.clone()
+          tela_fila = false
+       }
+    }
+    .Comparar(ordinal) => {
+       grade = Takes {}
+       arquivo = fila.nova.clone()
+       fonte_b = fila.aprovada.clone()
+       s = novo()
+       s.mudo = true
+       for alerta in fila.shots[fila.selecionado].alertas {
+          s.alertas.push(alerta-1)
+       }
+       pedido = .Some(ordinal)
+       tela_fila = false
+       da_fila = true
+    }
+ }
+ }
+ exportar_cancelar(mut job_exportar)
+ fechar_video(job_download.handle)
+ fechar_video(emendas_job.handle)
+ if destino != 0 {
+    Win.escolher(destino,ant_destino)
+    Win.apagar(bmp_destino)
+    Win.limpar(destino)
+ }
+ if timer[0] != 0 {Win.fechar_handle(timer[0])}
+ Win.destruir(j)
+ erro
+}
+pub fn main()->u8 {
+ provide { std.sys.Host } {
+    provide { Win, VideoWin, AudioWin32, BarraWin, MudancasArquivoWin, QuadroWin, AbcWin, MenuWin, McpWin, LinhagemWin, PacoteWin, RevisaoWin, TakeWin } {executar(std.os.args()) ?? 1}
+ }
+}
+
+test "A/B com alertas exige referência de vídeo compatível" {
+ let a = VideoInfo {w:100,h:100,total:12,fps:24.0}
+ let b = a
+ assert referencia_alertas_compativel(a,b)
+ b.total = 3
+ assert !referencia_alertas_compativel(a,b)
+ b = a
+ b.fps = 25.0
+ assert !referencia_alertas_compativel(a,b)
+ b = a
+ b.w = 99
+ assert !referencia_alertas_compativel(a,b)
+ b = a
+ b.imagem = true
+ assert !referencia_alertas_compativel(a,b)
+}
+
+
+
+
+test "Player normal reserva atalhos de quadro e mantém Ctrl+S livre" {
+ assert tecla_de_quadro(49,true,false,false)
+ assert tecla_de_quadro(52,false,true,false)
+ assert !tecla_de_quadro(49,false,false,false)
+ assert !tecla_de_quadro(50,true,true,false)
+ assert tecla_de_quadro(67,true,false,false)
+ assert !tecla_de_quadro(67,true,false,true)
+ assert !tecla_de_quadro(83,true,false,false)
+ assert tecla_de_quadro(83,true,false,true)
+}
+
+priv fn fs_amostra(raw:[u8],x:u64,y:u64)->[u8;3] {
+ let p = (y*160+x)*4
+ [raw[p],raw[p+1],raw[p+2]]
+}
+
+test "Captura oculta do Frame Store mostra cortina, lado a lado, diferença e só B" {
+ provide { Win, BarraWin, AbcWin } {
+    let j = Win.criar(16,c"STATIC",c"Pulse teste",2147483904,0,0,160,120,0,0,0,0)
+    assert j != 0
+    defer Win.destruir(j)
+    let fs = fs_novo()
+    let s = novo()
+    s.cinema = true
+    let a:Vec<u8> = [0,0,20,255, 0,0,20,255, 0,0,20,255, 0,0,20,255]
+    let b:Vec<u8> = [10,0,0,255, 10,0,0,255, 10,0,0,255, 10,0,0,255]
+    let sem_b = Comparacao {info:video_empty()}
+    assert fs_salvar(mut fs,1,b,"b",1,2,2)
+    assert fs_alternar(mut fs,1)
+    let render=RenderPulse {}
+    let cortina = pintar_tela(mut render,j,s,"a",a,sem_b,false,0,160,120,2,2,true,0,fs,"",Sessao {},1,false,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",revisao_nova(),(0,0),[])
+    assert fs_amostra(cortina.raw,60,60) == [0,0,20]
+    assert fs_amostra(cortina.raw,100,60) == [10,0,0]
+    fs_tecla_c(mut fs,true)
+    let lado = pintar_tela(mut render,j,s,"a",a,sem_b,false,0,160,120,2,2,true,0,fs,"",Sessao {},1,false,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",revisao_nova(),(0,0),[])
+    assert fs_amostra(lado.raw,40,60) == [0,0,20]
+    assert fs_amostra(lado.raw,120,60) == [10,0,0]
+    fs_tecla_c(mut fs,true)
+    let diferenca = pintar_tela(mut render,j,s,"a",a,sem_b,false,0,160,120,2,2,true,0,fs,"",Sessao {},1,false,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",revisao_nova(),(0,0),[])
+    assert fs_amostra(diferenca.raw,80,60) == [80,0,160]
+    s.tocando = true
+    let tocando = pintar_tela(mut render,j,s,"a",a,sem_b,false,0,160,120,2,2,true,0,fs,"",Sessao {},1,false,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",revisao_nova(),(0,0),[])
+    assert fs_amostra(tocando.raw,80,60) == [0,0,20]
+    fs_tecla_c(mut fs,true)
+    let apenas_b = pintar_tela(mut render,j,s,"a",a,sem_b,false,0,160,120,2,2,true,0,fs,"",Sessao {},1,false,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",revisao_nova(),(0,0),[])
+    assert fs_amostra(apenas_b.raw,80,60) == [10,0,0]
+ }
+}
+
+
+
+
+test "captura rejeita contagem GDI parcial ou zero" {
+ let dados:Vec<u8> = Vec.filled(24,255)
+ captura_validar(mut dados,2,2)
+ assert dados.len()==24
+ captura_validar(mut dados,1,2)
+ assert dados.is_empty()
+ dados=Vec.filled(24,255)
+ captura_validar(mut dados,0,2)
+ assert dados.is_empty()
+}
+
+
+test "Captura oculta mostra marcador EXR no trilho e dica no hover" {
+ provide { Win, BarraWin, AbcWin } {
+    let w:i32 = 360
+    let h:i32 = 160
+    let j = Win.criar(16,c"STATIC",c"Pulse teste",2147483904,0,0,w,h,0,0,0,0)
+    assert j!=0
+    defer Win.destruir(j)
+    let s = novo()
+    s.total=3
+    s.fim=2
+    let pixels:Vec<u8> = Vec.filled(16,90)
+    let sem_b = Comparacao {info:video_empty()}
+    let fs = fs_novo()
+    let doc = Sessao {marcadores:[Marcacao {quadro:1005,texto:"Rever luz"}]}
+    let seq:Vec<str> = ["r.1001.exr","r.1005.exr","r.1010.exr"]
+    let rev=revisao_nova()
+    let mx=marcador_x(1,3,w)
+    let my=h-9
+    let render=RenderPulse {}
+    let antes=pintar_tela(mut render,j,s,"r.1001.exr",pixels,sem_b,false,0,w,h,2,2,true,0,fs,"",doc,1001,true,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",rev,(0,0),seq)
+    let i=((my*w)+mx).to_u64()*4
+    assert antes.raw[i]==242 && antes.raw[i+1]==242 && antes.raw[i+2]==242
+    s.visor.mouse_x=mx
+    s.visor.mouse_y=my
+    let hover=pintar_tela(mut render,j,s,"r.1001.exr",pixels,sem_b,false,0,w,h,2,2,true,0,fs,"",doc,1001,true,"sRGB",Takes {},abc_vazia(),false,SobreVisor {},MixerLuzes {},"",SondaExr {},[],"",rev,(0,0),seq)
+    let dentro=(((h-77)*w)+mx).to_u64()*4
+    assert hover.raw[dentro]==26 && antes.raw[dentro]!=26
+ }
+}

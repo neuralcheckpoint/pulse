@@ -1,0 +1,46 @@
+namespace motor
+
+priv fn curva_video(trc:str)->u64 {
+    match trc { "smpte2084"=>1, "arib-std-b67"=>2, _=>0 }
+}
+
+priv fn video_ocio(meta:VideoInfo,s:Estado,cor:ExrCor)->bool {
+    meta.w > 0 && !meta.imagem && s.ocio_video && !cor.desligada
+}
+
+priv fn video_cor_ativa(meta:VideoInfo,s:Estado,cor:ExrCor)->bool {
+    !meta.imagem && (meta.curva != 0 || video_ocio(meta,s,cor))
+}
+
+priv fn rotulo_cor_video(meta:VideoInfo,s:Estado,cor:ExrCor)->str {
+    if video_ocio(meta,s,cor) {return "OCIO"}
+    match meta.curva {
+        1=>if s.hdr_tm {"PQ → SDR"} else {"PQ"},
+        2=>if s.hdr_tm {"HLG → SDR"} else {"HLG"},
+        _=>"sRGB",
+    }
+}
+
+priv fn iniciar_video_vista(path:str,quadro:u64,fps:f64,meta:VideoInfo,s:Estado,cor:ExrCor)->u64 needs {VideoWin} {
+    if !video_cor_ativa(meta,s,cor) {return iniciar_video(path,quadro,fps,meta)}
+    let ponte = fila_ponte_path()
+    if ponte.is_empty() {return 0}
+    let worker = "${ponte[0..ponte.len()-8]}cor_video.py"
+    let sem_ocio = if video_ocio(meta,s,cor) {"0"} else {"1"}
+    let prim = if meta.bt2020 {"1"} else {"0"}
+    let tm = if s.hdr_tm && meta.curva != 0 {"1"} else {"0"}
+    let args:Vec<str> = ["-B","-X","utf8",worker,sem_ocio,cor.config.clone(),cor.entrada.clone(),
+        cor.display.clone(),cor.view.clone(),cor.look.clone(),"${meta.w}","${meta.h}","${meta.curva}",
+        prim,tm,"${s.stops}","${s.canal}"]
+    let decoder = video_args_quadro(path,quadro,fps,meta,"bgra64le")
+    if decoder.is_empty() {return 0}
+    for arg in decoder {args.push(arg.clone())}
+    video_spawn("python.exe",args)
+}
+
+test "curvas HDR seguem os valores do ffprobe" {
+    assert curva_video("smpte2084") == 1
+    assert curva_video("arib-std-b67") == 2
+    assert curva_video("bt709") == 0
+    assert curva_video("unknown") == 0
+}

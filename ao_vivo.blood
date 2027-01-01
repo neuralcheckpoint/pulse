@@ -1,0 +1,300 @@
+namespace motor
+
+priv struct AoVivoArquivo {
+    numero:u64, caminho:str, tamanho:u64=0, alterado:i64=0, inode:u64=0, inode_hi:u64=0,
+}
+priv struct AoVivoMudanca {numero:u64,caminho:str,presente:bool}
+priv struct AoVivo {
+    processo:u64=0, lendo:Vec<u8>=[], lote:Vec<AoVivoMudanca>=[],
+    pronto:bool=false, sujos:Map<u64,bool>=Map.new<u64,bool>(),
+    leitor:u64=0, alvo:u64=std.u64.MAX, entrega:Vec<u8>=[], total:u64=0,
+    inicio:u64=0, tentar:u64=0, exibido:u64=std.u64.MAX,
+}
+@derive(Copy)
+priv enum AoVivoLeitura {Espera,Pronto,Falhou}
+
+priv fn ao_vivo_stat(path:str,n:u64)->AoVivoArquivo needs {std.sys.Fs} {
+    let meta=std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return AoVivoArquivo {numero:n,caminho:path.clone()}
+    if !(meta.kind is .File) {return AoVivoArquivo {numero:n,caminho:path.clone()}}
+    AoVivoArquivo {numero:n,caminho:path.clone(),tamanho:meta.len,alterado:meta.modified.ns,
+        inode:meta.inode,inode_hi:meta.inode_hi}
+}
+
+priv fn ao_vivo_igual(a:AoVivoArquivo,b:AoVivoArquivo)->bool {
+    a.caminho==b.caminho && a.tamanho==b.tamanho && a.alterado==b.alterado && a.inode==b.inode && a.inode_hi==b.inode_hi
+}
+
+priv fn ao_vivo_snapshot(arquivo:str)->Vec<AoVivoArquivo> needs {std.sys.Fs} {
+    let nome=std.path.file_name_view_in(.Windows,arquivo) ?? ""
+    let .Some((ini,_,fim))=partes_serie(nome) else {return [ao_vivo_stat(arquivo,0)]}
+    let pasta=std.path.parent_in(.Windows,arquivo) ?? "."
+    let real=if pasta.is_empty() {"."} else {pasta.clone()}
+    let prefixo=nome[0..ini]
+    let sufixo=nome[fim..nome.len()]
+    let itens:Vec<AoVivoArquivo> = []
+    for item in (std.sys.Fs.list(real) ?? []) {
+        let candidato=item.name
+        let .Some((a,numero,b))=partes_serie(candidato) else {continue}
+        if candidato[0..a]!=prefixo || candidato[b..candidato.len()]!=sufixo || !(item.kind is .File || item.kind is .Symlink) {continue}
+        itens.push(ao_vivo_stat(std.path.join_in(.Windows,real,candidato),numero))
+    }
+    itens.sort_by {a,b=>if a.numero==b.numero {std.text.cmp(a.caminho,b.caminho)} else {a.numero.cmp(b.numero)}}
+    move itens
+}
+
+priv fn ao_vivo_emitir(a:AoVivoArquivo)->bool needs {McpWin} {
+    let presente:u64=if a.tamanho>0 {1} else {0}
+    mcp_escrever(std.bytes.of_str("C\t${a.numero}\t$presente\t${a.caminho}\n"))
+}
+
+priv fn ao_vivo_worker(arquivo:str)->u8 needs {RevisaoWin,McpWin,VideoWin,std.sys.Fs} {
+    let _=RevisaoWin.prioridade(McpWin.process(),16384)
+    let anteriores=Map.new<u64,AoVivoArquivo>()
+    let primeiro=true
+    while true {
+        let atuais=ao_vivo_snapshot(arquivo)
+        let novos:Vec<AoVivoArquivo> = []
+        let vistos=Map.new<u64,bool>()
+        for a in atuais {
+            if vistos.contains(a.numero) {continue}
+            vistos.insert(a.numero,true)
+            if anteriores.get_view(a.numero) is .Some(velho) && ao_vivo_igual(velho,a) {continue}
+            novos.push(AoVivoArquivo {numero:a.numero,caminho:a.caminho.clone(),tamanho:a.tamanho,
+                alterado:a.alterado,inode:a.inode,inode_hi:a.inode_hi})
+        }
+        for a in anteriores.values_view() {
+            if !vistos.contains(a.numero) && a.tamanho!=0 {
+                novos.push(AoVivoArquivo {numero:a.numero,caminho:a.caminho.clone()})
+            }
+        }
+        if !primeiro && !novos.is_empty() {VideoWin.pausar(180)}
+        let emitiu=false
+        let emitidos=Map.new<u64,bool>()
+        for a in novos {
+            if emitidos.contains(a.numero) {continue}
+            if !primeiro && !ao_vivo_igual(a,ao_vivo_stat(a.caminho,a.numero)) {continue}
+            if !ao_vivo_emitir(a) {return 0}
+            emitiu=true
+            emitidos.insert(a.numero,true)
+            anteriores.insert(a.numero,AoVivoArquivo {numero:a.numero,caminho:a.caminho.clone(),tamanho:a.tamanho,
+                alterado:a.alterado,inode:a.inode,inode_hi:a.inode_hi})
+        }
+        if (emitiu || primeiro) && !mcp_escrever(std.bytes.of_str("F\n")) {return 0}
+        // A heartbeat releases the worker when the parent closes its read end.
+        if !mcp_escrever(std.bytes.of_str("P\n")) {return 0}
+        primeiro=false
+        VideoWin.pausar(1500)
+    }
+    0
+}
+
+priv fn ao_vivo_iniciar(arquivo:str)->AoVivo needs {VideoWin} {
+    let exe=revisao_exe()
+    let h=if exe.is_empty() {0} else {video_spawn(exe,["--ao-vivo-worker",arquivo.clone()])}
+    AoVivo {processo:h,pronto:h==0}
+}
+
+priv fn ao_vivo_cancelar(mut a:AoVivo) needs {VideoWin} {
+    ao_vivo_soltar(a.leitor)
+    a.leitor=0
+    a.alvo=std.u64.MAX
+    a.tentar=0
+    a.total=0
+}
+
+priv fn ao_vivo_fechar(mut a:AoVivo) needs {VideoWin} {
+    ao_vivo_cancelar(mut a)
+    ao_vivo_soltar(a.processo)
+    a.processo=0
+}
+
+priv fn ao_vivo_receber(mut a:AoVivo)->Option<Vec<AoVivoMudanca>> needs {VideoWin} {
+    if a.processo==0 {return .None}
+    let dados:Vec<u8> = Vec.filled(32768,0)
+    let n=video_pipe_disponivel(a.processo,mut dados)
+    if n==0 && video_saida(a.processo) is .Some(_) {
+        ao_vivo_soltar(a.processo)
+        a.processo=0
+        a.pronto=true
+        return .None
+    }
+    let fechado=false
+    let confirmadas:Vec<AoVivoMudanca> = []
+    for k in 0..n {
+        if dados[k]!=10 {
+            if a.lendo.len()<131072 {a.lendo.push(dados[k])}
+            continue
+        }
+        let linha=std.text.from_utf8_slice(a.lendo.view_of()) ?? ""
+        if linha=="F" {
+            fechado=true
+            for c in a.lote {confirmadas.push(AoVivoMudanca {numero:c.numero,caminho:c.caminho.clone(),presente:c.presente})}
+            a.lote.clear()
+        }
+        else {
+            let partes=linha.split("\t")
+            if partes.len()==4 && partes[0]=="C" && !partes[3].is_empty() {
+                let q=std.num.parse_u64(partes[1]) ?? std.u64.MAX
+                if q!=std.u64.MAX {
+                    a.lote.push(AoVivoMudanca {numero:q,caminho:partes[3].clone(),presente:partes[2]=="1"})
+                }
+            }
+        }
+        a.lendo.clear()
+    }
+    if !fechado {return .None}
+    .Some(move confirmadas)
+}
+
+priv fn ao_vivo_reindexar(mut s:Estado,antigos:Vec<str>,novos:Vec<str>) {
+    let atual=fonte_numero(antigos,s.quadro)
+    let inicio=fonte_numero(antigos,s.ini)
+    let fim=fonte_numero(antigos,s.fim)
+    let antes=s.total
+    let sem_ini=s.ini==0
+    let sem_fim=s.fim+1==antes
+    s.total=novos.len()
+    s.quadro=fonte_indice(novos,s.total,atual)
+    s.ini=if sem_ini {0} else {fonte_indice(novos,s.total,inicio)}
+    s.fim=if sem_fim {s.total-1} else {fonte_indice(novos,s.total,fim)}
+    s.notas.lista=notas_lista(s.notas.texto,novos,s.total)
+}
+
+priv fn ao_vivo_aplicar(mut a:AoVivo,mut s:Estado,mut seq:Vec<str>,mut cache:Map<u64,Vec<u8>>,mut pixels:Vec<u8>,lote:Vec<AoVivoMudanca>)->bool needs {VideoWin} {
+    let ja=a.pronto
+    a.pronto=true
+    if seq.is_empty() {
+        let mudou=false
+        for c in lote {
+            if c.numero==0 && (ja || !c.presente) {
+                a.sujos.insert(0,c.presente)
+                mudou=true
+            }
+        }
+        if mudou {
+            let _=cache.shift_remove(0)
+            ao_vivo_cancelar(mut a)
+        }
+        return mudou
+    }
+    let atual=ao_vivo_chave(seq,s.quadro)
+    let caminhos=Map.new<u64,str>()
+    for path in seq {caminhos.insert(numero_serie(path),path.clone())}
+    let mudou=false
+    for c in lote {
+        let existia=caminhos.contains(c.numero)
+        if c.presente {
+            let anterior=caminhos.lookup(c.numero) ?? ""
+            if anterior!=c.caminho {caminhos.insert(c.numero,c.caminho.clone());a.sujos.insert(c.numero,true);mudou=true}
+        }
+        if existia && (ja || !c.presente) {
+            if cache.shift_remove(c.numero) is .Some(reserva) && c.numero==atual {
+                pixels=move reserva
+                a.exibido=atual
+            }
+            a.sujos.insert(c.numero,c.presente)
+            mudou=true
+        }
+    }
+    if !mudou {return false}
+    let novos=caminhos.values()
+    novos.sort_by {x,y=>numero_serie(x).cmp(numero_serie(y))}
+    ao_vivo_reindexar(mut s,seq,novos)
+    seq=move novos
+    ao_vivo_cancelar(mut a)
+    true
+}
+
+priv fn ao_vivo_ler(mut a:AoVivo,path:str,q:u64,inf:VideoInfo,camada:str,stops:f64,cor:ExrCor,mix:str,mut pixels:Vec<u8>)->AoVivoLeitura needs {VideoWin} {
+    let agora=VideoWin.relogio()
+    if q!=a.alvo {ao_vivo_cancelar(mut a);a.alvo=q}
+    if !(a.sujos.lookup(q) ?? false) {return .Falhou}
+    if a.leitor==0 {
+        if agora<a.tentar {return .Espera}
+        let (h,_)=exr_iniciar_mix(path,[],0,inf,camada,stops,cor,mix,cor.rota_visor)
+        a.tentar=0
+        a.leitor=h
+        a.inicio=agora
+        a.total=0
+        a.entrega.resize_u8(pixels.len(),0)
+        if h==0 {a.tentar=agora+1500;return .Falhou}
+    }
+    let restantes=a.entrega.len()
+    let leu=false
+    for _ in 0..8 {
+        if a.total>=restantes {break}
+        let lidos=video_pipe_disponivel(a.leitor,mut a.entrega.items.slice_mut(a.total,restantes))
+        if lidos==0 {break}
+        a.total+=lidos
+        leu=true
+    }
+    if a.total==restantes {
+        ao_vivo_soltar(a.leitor)
+        a.leitor=0
+        a.total=0
+        let _=a.sujos.remove(q)
+        pixels=std.mem.replace(mut a.entrega,[])
+        return .Pronto
+    }
+    if (!leu && video_saida(a.leitor) is .Some(_)) || agora-a.inicio>10000 {
+        ao_vivo_soltar(a.leitor)
+        a.leitor=0
+        a.tentar=agora+1500
+        a.total=0
+        return .Falhou
+    }
+    .Espera
+}
+
+priv fn ao_vivo_chave(seq:[str],indice:u64)->u64 {
+    if indice<seq.len {numero_serie(seq[indice])} else {indice}
+}
+
+priv fn ao_vivo_limpar_medidas(mut c:Curvas,mut r:Revisao,mut s:Estado,fonte:str) needs {VideoWin} {
+    let tocava=s.tocando
+    revisao_fechar(mut r,mut s)
+    s.tocando=tocava
+    curvas_limpar(mut c,mut r,fonte)
+    c.anterior=AnaliseGrade {}
+    c.indice=std.u64.MAX
+    c.quadros.clear()
+    c.pares.clear()
+    c.matte.clear()
+    c.first="null"
+    c.last="null"
+}
+
+priv fn ao_vivo_soltar(handle:u64) needs {VideoWin} {
+    if handle==0 {return}
+    let proc=handle>>32
+    let _=VideoWin.close(handle&4294967295)
+    if VideoWin.wait(proc,0)==258 {let _=VideoWin.terminate(proc,1)}
+    let _=VideoWin.close(proc)
+}
+
+test "reload invalida por número e conserva os pixels já exibidos" {
+    let arquivos:Vec<str>=["a.1001.exr","a.1002.exr","a.1003.exr","a.1004.exr"]
+    let a=AoVivo {pronto:true}
+    let s=novo()
+    s.total=4
+    s.quadro=1
+    s.ini=1
+    s.fim=2
+    let cache=Map.new<u64,Vec<u8>>()
+    cache.insert(1001,[11])
+    cache.insert(1002,[22])
+    cache.insert(1004,[44])
+    let pixels:Vec<u8> = [11]
+    let mudancas:Vec<AoVivoMudanca> = [
+        AoVivoMudanca {numero:999,caminho:"a.0999.exr",presente:true},
+        AoVivoMudanca {numero:1002,caminho:"a.1002.exr",presente:false},
+    ]
+    provide {VideoWin} {
+        assert ao_vivo_aplicar(mut a,mut s,mut arquivos,mut cache,mut pixels,mudancas)
+    }
+    assert s.total==5 && s.quadro==2 && s.ini==2 && s.fim==3
+    assert arquivos[0]=="a.0999.exr" && arquivos[2]=="a.1002.exr"
+    assert cache.contains(1001) && cache.contains(1004) && !cache.contains(1002)
+    assert pixels[0]==22 && a.exibido==1002
+    assert a.sujos.lookup(1002) is .Some(false) && a.sujos.lookup(999) is .Some(true)
+}

@@ -1,0 +1,29 @@
+namespace motor
+
+priv const UI_TRILHO_INICIO:i32 = 184
+
+priv fn ui_trilho_fim_tela(largura:i32)->i32 {
+    largura - 75
+}
+
+priv fn ui_scrub(x:i32,largura:i32,total:u64)->Option<u64> {
+    let fim = ui_trilho_fim_tela(largura)
+    if total == 0 || fim <= UI_TRILHO_INICIO || x < UI_TRILHO_INICIO || x > fim {
+        return .None
+    }
+    let deslocamento = (x - UI_TRILHO_INICIO).to_u64()
+    .Some(std.num.min(deslocamento * total / (fim - UI_TRILHO_INICIO).to_u64(),total - 1))
+}
+
+priv fn barra_x_quadro(quadro:u64,total:u64,esquerda:i32,direita:i32)->i32 {
+    let fracao = (quadro.to_f64() + 0.5) / total.to_f64()
+    esquerda + (fracao * (direita - esquerda).to_f64()).to_i32()
+}
+
+priv fn ui_exposicao_roda(stops:f64,delta:f64)->f64 {
+    std.num.max(-24.0,std.num.min(24.0,stops + 0.5 * delta))
+}
+
+priv fn ui_volume_roda(volume:u64,delta:f64)->u64 {
+    std.f64.clamp(volume.to_f64() + 5.0 * delta,0.0,100.0).to_u64()
+}

@@ -1,0 +1,399 @@
+namespace motor
+
+priv fn mcp_json(texto:str)->std.json.Value {std.json.Value.parse(texto) ?? .Null}
+priv fn mcp_bool(v:std.json.Value)->Option<bool> {
+    if v is .Bool {value} {.Some(value)} else {.None}
+}
+priv fn mcp_flag(v:std.json.Value,k:str)->bool {mcp_bool(json_campo(v,k)) ?? false}
+priv fn mcp_f64(v:std.json.Value)->Option<f64> {
+    try {.Some(std.num.parse_f64(std.json.encode(v))?)} catch {std.Malformed {..}=>.None}
+}
+priv fn mcp_get(v:std.json.Value,k:str)->Option<std.json.Value> {
+    try {.Some(v.get(k)?)} catch {std.NotFound {..}=>.None}
+}
+priv fn mcp_u64(v:std.json.Value)->Option<u64> {
+    mcp_decimal(std.json.encode(v))
+}
+priv fn mcp_decimal(v:str)->Option<u64> {
+    try {.Some(std.num.parse_u64(v)?)} catch {std.Malformed {..}=>.None,std.Overflow {..}=>.None}
+}
+priv fn mcp_lista(v:std.json.Value)->Vec<str> {
+    let nomes:Vec<str>=[]
+    if v is .List {items} {
+        for i in 0..items.len() {if items.get(i).as_str() is .Some(t) {nomes.push(t.clone())}}
+    }
+    move nomes
+}
+priv fn mcp_caminho_atual(arquivo:str,seq:Vec<str>,s:Estado)->str {
+    if !seq.is_empty() && s.quadro<seq.len() {seq[s.quadro].clone()} else {arquivo.clone()}
+}
+priv fn mcp_base(args:std.json.Value,arquivo:str,seq:Vec<str>)->str {
+    let .Some(v)=mcp_get(args,"base_esperada") else {return ""}
+    if v is .Null && arquivo.is_empty() {return ""}
+    let esperada=v.as_str() ?? ""
+    let normal=std.text.ascii_lower_str(esperada.replace("/","\\"))
+    if !normal.is_empty() {
+        if normal==std.text.ascii_lower_str(arquivo.replace("/","\\")) {return ""}
+        for a in seq {if normal==std.text.ascii_lower_str(a.replace("/","\\")) {return ""}}
+    }
+    let alvo=if esperada.is_empty() {"janela vazia"} else {esperada}
+    let atual=if arquivo.is_empty() {"janela vazia"} else {arquivo}
+    "a fonte base mudou no Pulse (esperava $alvo, agora está $atual)"
+}
+priv fn mcp_vencido(prazo:u64)->bool needs {VideoWin} {VideoWin.relogio()>=prazo}
+priv fn mcp_prazo_erro()->str {"A janela do Pulse excedeu 60 s."}
+
+priv fn mcp_sondar_fonte(path:str,w:i32,h:i32)->bool needs {VideoWin,std.sys.Fs} {
+    if abc_caminho(path) {return abc_abrir(path).total>0}
+    if video_is_exr(path) {
+        let m=exr_sondar(path,ExrCor {})
+        if m.w<=0 || m.h<=0 || !m.erro.is_empty() || m.camadas.is_empty() {return false}
+        if w>0 && (w!=m.w || h!=m.h) {return false}
+        if m.w.to_u64()*m.h.to_u64()>67108864 {return false}
+        let pixels:Vec<u8>=Vec.filled(m.w.to_u64()*m.h.to_u64()*4,0)
+        let inf=exr_video(m)
+        pacote_decodificar(path,[],inf,0,m.camadas[0],0.0,ExrCor {},"",mut pixels)
+    } else {mcp_sondar(path,w,h)}
+}
+priv fn mcp_modo(v:str)->u64 {
+    match v {"cortina"=>1,"so B"=>2,"diferenca"=>3,"lado a lado"=>4,_=>0}
+}
+priv fn mcp_comparacao(fonte:str,s:Estado,modo:u64)->str {
+    if fonte.is_empty() {return "null"}
+    "{\"caminho\":${mcp_citar(fonte)},\"modo\":${mcp_citar(nome_modo(modo))},\"ligada\":${s.modo!=0},\"cortina\":${s.cortina}}"
+}
+priv fn mcp_corte(c:Corte)->str {
+    if c.arquivos.is_empty() {return "null"}
+    let itens=""
+    for k in 0..c.arquivos.len() {
+        if !itens.is_empty() {itens="$itens,"}
+        itens="$itens{\"caminho\":${mcp_citar(c.arquivos[k])},\"quadros\":${c.totais[k]}}"
+    }
+    let emendas=""
+    for k in 0..c.emendas.len() {
+        if c.emendas[k] is .Some(e) {
+            if !emendas.is_empty() {emendas="$emendas,"}
+            let delta=std.f64.round(e.delta_stops*100.0)/100.0
+            let cor=std.f64.round(e.desvio_cor*1000.0)/1000.0
+            let grao=std.json.encode(e.razao_grao)
+            emendas="$emendas{\"de\":$k,\"para\":${k+1},\"delta_stops\":$delta,\"desvio_cor\":$cor,\"razao_grao\":$grao,\"alerta\":${e.alerta}}"
+        }
+    }
+    "{\"atual\":${c.indice},\"shots\":[$itens],\"emendas\":[$emendas]}"
+}
+priv fn mcp_takes(g:Takes,arquivo:str)->str {
+    let itens=""
+    if g.celulas.is_empty() && !arquivo.is_empty() {
+        itens="{\"caminho\":${mcp_citar(arquivo)},\"favorito\":false}"
+    }
+    for c in g.celulas {
+        if !itens.is_empty() {itens="$itens,"}
+        itens="$itens{\"caminho\":${mcp_citar(c.caminho)},\"favorito\":${c.favorito}}"
+    }
+    "{\"aberta\":${takes_visivel(g)},\"escolhido\":${g.escolhido},\"celulas\":[$itens],\"aviso\":${mcp_citar(g.aviso)}}"
+}
+priv fn mcp_fs(fs:FrameStore)->str {
+    let itens=""
+    for i in 0..fs.slots.len() {
+        if i>0 {itens="$itens,"}
+        let slot=fs.slots[i]
+        if slot.pixels.is_empty() {itens="$itens{\"slot\":${i+1},\"vazio\":true}"}
+        else {itens="$itens{\"slot\":${i+1},\"rotulo\":${mcp_citar(slot.nome)},\"quadro\":${slot.quadro}}"}
+    }
+    let ativo=if fs.ativo==0 {"null"} else {"${fs.ativo}"}
+    let modo=match fs.modo {FS_LADO=>"lado a lado",FS_DIFERENCA=>"diferença",FS_SO_B=>"só B",_=>"cortina"}
+    "{\"ativo\":$ativo,\"modo\":${mcp_citar(modo)},\"cortina\":${fs.cortina},\"slots\":[$itens]}"
+}
+priv fn mcp_doc(mut doc:Sessao,arquivo:str,s:Estado,seq:Vec<str>,camada:str,cor:ExrCor,fonte_b:str,modo:u64) needs {Win} {
+    doc.arquivo=caminho_inteiro(if seq.is_empty() {arquivo.clone()} else {seq[0].clone()})
+    doc.quadro=fonte_numero(seq,s.quadro)
+    doc.entrada=if s.ini==0 {.None} else {.Some(fonte_numero(seq,s.ini))}
+    doc.saida=if s.fim+1==s.total {.None} else {.Some(fonte_numero(seq,s.fim))}
+    doc.vista=VistaSalva {camada:camada.clone(),canal:nome_canal(s.canal),exposicao:s.stops}
+    doc.cor=.Some(CorSalva {config:opcao_texto(cor.config),entrada:opcao_texto(cor.entrada),display:opcao_texto(cor.display),
+        view:opcao_texto(cor.view),look:opcao_texto(cor.look),desligada:cor.desligada})
+    doc.comparacao=if fonte_b.is_empty() {.None} else {
+        .Some(ParSalvo {caminho:caminho_inteiro(fonte_b),modo:nome_modo(modo),ligada:s.modo!=0,cortina:s.cortina})
+    }
+}
+priv fn mcp_marcar(mut doc:Sessao,q:u64,texto:str) {
+    for i in 0..doc.marcadores.len() {
+        if doc.marcadores[i].quadro==q {
+            let _=doc.marcadores.remove(i) ?? Marcacao {quadro:q,texto:""}
+            break
+        }
+    }
+    if !texto.is_empty() {
+        doc.marcadores.push(Marcacao {quadro:q,texto:texto.clone()})
+        doc.marcadores.sort_by {a,b=>a.quadro.cmp(b.quadro)}
+    }
+}
+priv fn mcp_anotacoes(d:Sessao,arquivo:str,seq:Vec<str>,s:Estado)->str {
+    let quadros=""
+    for a in d.anotacoes {
+        if a.tracos.is_empty() {continue}
+        let q=if mcp_procurar(seq,s,a.quadro) is .Some(i) {i} else {continue}
+        if !quadros.is_empty() {quadros.push(",")}
+        if seq.is_empty() {quadros.push(mcp_desenho_json(arquivo,a))}
+        else {quadros.push(mcp_desenho_json(seq[q],a))}
+    }
+    if d.anotacoes_trecho.is_empty() && d.marcadores.is_empty() {return "[$quadros]"}
+    let trechos=""
+    for t in d.anotacoes_trecho {
+        if t.pontos.is_empty() {continue}
+        if !trechos.is_empty() {trechos="$trechos,"}
+        trechos="$trechos{\"primeiro\":${t.ini},\"ultimo\":${t.fim},\"tracos\":${std.json.encode(t.pontos)}}"
+    }
+    "{\"por_quadro\":[$quadros],\"por_trecho\":[$trechos],\"marcadores\":${std.json.encode(d.marcadores)}}"
+}
+priv fn mcp_versao(arquivo:str)->str {
+    let v=versao_caminho(arquivo)
+    if v.is_empty() {"null"} else {"\"v${versao_texto(std.num.parse_u64(v) ?? 0,3)}\""}
+}
+priv fn mcp_abc(c:AbcCena,arquivo:str,s:Estado,fonte_b:str)->str {
+    let cameras:Vec<str>=[]
+    let arestas:u64=0
+    let malhas:u64=0
+    let linhas:u64=0
+    if c.quadro is .Some(q) {
+        for cam in q.cameras {cameras.push(cam.nome.clone())}
+        arestas=q.arestas
+        malhas=q.malhas
+        linhas=q.linhas.len()
+    }
+    let escolhida=if c.vista>0 && c.vista<=cameras.len() {mcp_citar(cameras[c.vista-1])} else {"null"}
+    let plate=if fonte_b.is_empty() {"null"} else {"{\"caminho\":${mcp_citar(fonte_b)}}"}
+    "{\"arquivo\":${mcp_citar(arquivo)},\"tipo\":\"alembic\",\"lido\":${c.total>0},\"erro\":${mcp_citar(c.aviso)},\"quadro\":${s.quadro+1},\"total\":${c.total},\"fps\":${c.fps},\"malhas\":$malhas,\"arestas\":$arestas,\"linhas_na_tela\":$linhas,\"cameras\":${std.json.encode(cameras)},\"escolhida\":$escolhida,\"pela_camera\":${c.vista>0},\"plate\":$plate,\"tocando\":${s.tocando}}"
+}
+priv fn mcp_exportacao(e:Exportacao)->str {
+    if e.caminho.is_empty() {return "null"}
+    "{\"caminho\":${mcp_citar(e.caminho)},\"feitos\":${e.feitos},\"total\":${e.total},\"pronta\":${e.pronta},\"erro\":${mcp_citar(e.erro)}}"
+}
+priv fn mcp_notas(n:NotasCliente,seq:Vec<str>,s:Estado)->str {
+    let itens=""
+    for nota in n.lista {
+        if !itens.is_empty() {itens="$itens,"}
+        let q=if nota.indice<s.total {"${fonte_numero(seq,nota.indice)}"} else {"null"}
+        let v=if nota.versao.is_empty() {"null"} else {mcp_citar(nota.versao)}
+        itens="$itens{\"id\":${mcp_citar(nota.id)},\"quadro\":$q,\"autor\":${mcp_citar(nota.autor)},\"texto\":${mcp_citar(nota.texto)},\"plano\":${mcp_citar(nota.plano)},\"resolvida\":${nota.feita},\"versao\":$v}"
+    }
+    "{\"arquivo\":${mcp_citar(n.arquivo)},\"notas\":[$itens]}"
+}
+priv fn mcp_luzes(l:MixerLuzes)->str {
+    let itens=""
+    for g in l.grupos {
+        if !itens.is_empty() {itens="$itens,"}
+        let nome=g.nome[l.base.len()+1..g.nome.len()]
+        itens="$itens${mcp_citar(nome)}:{\"stops\":${g.stops},\"cor\":[${g.r},${g.g},${g.b}],\"solo\":${g.solo},\"mudo\":${g.mudo}}"
+    }
+    "{\"aberto\":${l.aberto},\"beauty\":${mcp_citar(l.base)},\"grupos\":{$itens}}"
+}
+priv fn mcp_mudar_luzes(mut l:MixerLuzes,opts:std.json.Value)->str {
+    let pedidos=json_campo(opts,"grupos")
+    if pedidos is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let nome=keys.get(i)
+            let cheio="${l.base}_$nome"
+            let achou=for g in l.grupos {if g.nome==cheio {break true}} else {false}
+            if !achou {return "grupo de luz $nome não existe"}
+        }
+    }
+    if mcp_flag(opts,"original") {
+        for i in 0..l.grupos.len() {l.grupos[i]=GrupoLuz {nome:l.grupos[i].nome.clone()}}
+    }
+    for i in 0..l.grupos.len() {
+        let nome=l.grupos[i].nome
+        let curto=nome[l.base.len()+1..nome.len()]
+        let .Some(v)=mcp_get(pedidos,curto) else {continue}
+        if mcp_f64(json_campo(v,"stops")) is .Some(n) {l.grupos[i].stops=std.num.max(-16.0,std.num.min(16.0,n))}
+        if mcp_bool(json_campo(v,"solo")) is .Some(b) {l.grupos[i].solo=b}
+        if mcp_bool(json_campo(v,"mudo")) is .Some(b) {l.grupos[i].mudo=b}
+        if json_campo(v,"cor") is .List {items} {
+            if items.len()==3 {
+                l.grupos[i].r=std.num.max(0.0,std.num.min(16.0,mcp_f64(items.get(0)) ?? 1.0))
+                l.grupos[i].g=std.num.max(0.0,std.num.min(16.0,mcp_f64(items.get(1)) ?? 1.0))
+                l.grupos[i].b=std.num.max(0.0,std.num.min(16.0,mcp_f64(items.get(2)) ?? 1.0))
+            }
+        }
+    }
+    if mcp_bool(json_campo(opts,"aberto")) is .Some(a) {l.aberto=a}
+    ""
+}
+priv fn mcp_ficha(f:FichaGeracao,completo:bool)->str {
+    if f.arquivo.is_empty() {return "{\"erro\":\"nada aberto\"}"}
+    let textos:Vec<str>=[]
+    let seeds:Vec<str>=[]
+    let modelos:Vec<str>=[]
+    let parametros:Vec<str>=[]
+    for linha in f.linhas {
+        let t=mcp_citar(linha.texto)
+        let titulo=mcp_citar(linha.titulo)
+        if linha.tipo==1 {textos.push("{\"no\":$titulo,\"texto\":$t}")}
+        else if linha.tipo==2 {seeds.push("{\"no\":${mcp_citar(linha.no)},\"seed\":$t}")}
+        else if linha.tipo==3 {modelos.push(t.clone())}
+        else if linha.tipo==4 {parametros.push("[$titulo,$t]")}
+    }
+    let workflow=if f.workflow.is_empty() {"null"} else {f.workflow}
+    let prompt=if f.prompt.is_empty() {"null"} else {f.prompt}
+    let fim=if completo {",\"prompt\":$prompt,\"workflow\":$workflow"} else {""}
+    "{\"arquivo\":${mcp_citar(f.arquivo)},\"aberta\":${f.aberta},\"aviso\":${mcp_citar(f.aviso)},\"textos\":[${std.text.join(textos,",")}],\"seeds\":[${std.text.join(seeds,",")}],\"modelos\":[${std.text.join(modelos,",")}],\"parametros\":[${std.text.join(parametros,",")}],\"tem_workflow\":${!f.workflow.is_empty()}$fim}"
+}
+
+priv fn mcp_estado_completo(s:Estado,arquivo:str,fonte_b:str,seq:Vec<str>,w:i32,h:i32,modo:u64,
+    grade:Takes,corte:Corte,exportacao:Exportacao,camada:str,meta:ExrInfo,cor:ExrCor,cena:AbcCena)->str {
+    if abc_caminho(arquivo) {return "{\"aberto\":${mcp_abc(cena,arquivo,s,fonte_b)}}"}
+    let base=mcp_estado(s,arquivo,fonte_b,seq,w,h)
+    let campos=base[0..base.len()-1]
+    let atual=mcp_caminho_atual(arquivo,seq,s)
+    let diag=match s.diag {1=>"sombras",2=>"realces",3=>"saturacao",4=>"costura",5=>"temporal",6=>"valores",7=>"stops",8=>"key",9=>"key cor",_=>"normal"}
+    "$campos,\"arquivo\":${mcp_citar(atual)},\"versao\":${mcp_versao(atual)},\"camada\":${mcp_citar(camada)},\"camadas\":${std.json.encode(meta.camadas)},\"diagnostico\":\"$diag\",\"zoom\":${s.zoom},\"leve\":${s.leve},\"em_quadros\":${s.em_quadros},\"monitor\":${s.monitor},\"scopes\":${s.scopes},\"resolucao\":[$w,$h],\"cor\":{\"sem_ocio\":${cor.desligada},\"entrada\":${mcp_citar(cor.entrada)},\"display\":${mcp_citar(cor.display)},\"view\":${mcp_citar(cor.view)},\"look\":${mcp_citar(cor.look)}},\"sequencia\":${mcp_corte(corte)},\"takes\":${mcp_takes(grade,arquivo)},\"fonte_b\":${mcp_comparacao(fonte_b,s,modo)},\"exportacao\":${mcp_exportacao(exportacao)}}"
+}
+
+
+priv fn mcp_cripto(mut c:CriptoExr,opts:std.json.Value,indice:u64,quadro:u64,path:str,
+    camada:str,conjuntos:Vec<str>,w:i32,h:i32,prazo:u64)->Result<str,str> needs {VideoWin} {
+    let args=exr_args("crypto",ExrCor {desligada:true})
+    if args.is_empty() {return .Err("Ponte EXR indisponível.")}
+    let pedido=std.json.encode(opts)
+    if pedido.len()>8000 {return .Err("Pedido Cryptomatte excede o limite de bytes.")}
+    let ids=if c.conjunto==indice {c.ids.clone()} else {""}
+    for v in [camada.clone(),conjuntos[indice].clone(),ids,"mcp:$pedido","$prazo","0","$w","$h",path.clone()] {
+        args.push(v.clone())
+    }
+    let job=video_spawn("python.exe",args)
+    if job==0 {return .Err("Não foi possível iniciar o Cryptomatte.")}
+    defer fechar_video(job)
+    let leitor=FilaSaida {handle:job,bytes:Vec.filled(32768,0)}
+    let cab=fila_linha(mut leitor,262144).split("\t")
+    if cab.len()==2 && cab[0]=="ERRO" {return .Err(cab[1].clone())}
+    if cab.len()!=3 || cab[0]!="OK" {return .Err("Resposta incompleta do Cryptomatte.")}
+    let mask:Vec<u8>=[]
+    if !cab[1].is_empty() {
+        mask=Vec.filled(w.to_u64()*h.to_u64(),0)
+        if !fila_pixels(leitor,mut mask) {return .Err("Máscara Cryptomatte incompleta.")}
+    }
+    if !fila_exit_ok(job) {return .Err("Falha ao ler Cryptomatte.")}
+    if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+    let info=mcp_json(cab[2])
+    if info is .Null {return .Err("Manifesto Cryptomatte inválido.")}
+    c.conjunto=indice
+    c.quadro=quadro
+    c.ids=cab[1].clone()
+    c.nomes=json_texto(info,"texto")
+    c.mascara=move mask
+    if mcp_bool(json_campo(opts,"ligado")) is .Some(l) {c.ligado=l}
+    .Ok("{\"conjuntos\":${std.json.encode(conjuntos)},\"conjunto\":${mcp_citar(conjuntos[indice])},\"ligado\":${c.ligado},\"nomes\":${std.json.encode(json_campo(info,"nomes"))},\"nomes_total\":${std.json.encode(json_campo(info,"nomes_total"))},\"selecionados\":${std.json.encode(json_campo(info,"selecionados"))},\"exportado\":${std.json.encode(json_campo(info,"exportado"))}}")
+}
+
+
+priv fn mcp_linha_revisao(mut pix:[u8],traco:Vec<Vec<f64>>,w:i32,h:i32) {
+    for i in 1..traco.len() {
+        let a=traco[i-1]
+        let b=traco[i]
+        if a.len()<2 || b.len()<2 {continue}
+        let x0=std.num.max(0.0,std.num.min(w.to_f64()-1.0,a[0]))
+        let y0=std.num.max(0.0,std.num.min(h.to_f64()-1.0,a[1]))
+        let dx=std.num.max(0.0,std.num.min(w.to_f64()-1.0,b[0]))-x0
+        let dy=std.num.max(0.0,std.num.min(h.to_f64()-1.0,b[1]))-y0
+        let n=std.num.max(1.0,std.num.max(std.f64.abs(dx),std.f64.abs(dy))).to_u64()
+        for j in 0..n+1 {
+            let f=j.to_f64()/n.to_f64()
+            let x=std.f64.round(x0+f*dx).to_u64()
+            let y=h.to_u64()-1-std.f64.round(y0+f*dy).to_u64()
+            let at=(y*w.to_u64()+x)*4
+            pix[at]=96
+            pix[at+1]=176
+            pix[at+2]=240
+            pix[at+3]=255
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct RevisaoExportada {pasta:str,review_md:str,review_json:str}
+
+priv fn revisao_escrever_novo(caminho:str,dados:[u8])->bool needs {std.sys.Fs} {
+    try {
+        let fd=std.sys.Fs.open(caminho,.CreateNew)?
+        defer {let _=std.sys.Fs.close(move fd) ?? ()}
+        std.sys.Fs.write_all(fd,dados)?
+        true
+    } catch {std.sys.IoError {..}=>false}
+}
+
+priv fn revisao_exportar(pasta:str,arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Estado,doc:Sessao,camada:str,
+    cor:ExrCor,mix:str,prazo:u64)->Result<RevisaoExportada,str> needs {PacoteWin,VideoWin,std.sys.Fs} {
+    if inf.w<=0 || inf.h<=0 || s.total==0 {return .Err("Abra mídia para exportar a revisão.")}
+    if inf.w.to_u64()*inf.h.to_u64()>16000000 {return .Err("A revisão excede 16 milhões de pixels por quadro.")}
+    let numeros:Vec<u64>=[]
+    for a in doc.anotacoes {
+        if !a.tracos.is_empty() && !numeros.contains(a.quadro) {numeros.push(a.quadro)}
+    }
+    for t in doc.anotacoes_trecho {
+        if !t.pontos.is_empty() && !numeros.contains(t.ini) {numeros.push(t.ini)}
+    }
+    if numeros.len()>128 {return .Err("A revisão excede 128 quadros anotados.")}
+    numeros.sort_by {a,b=>a.cmp(b)}
+    let raiz=if pasta.is_empty() {pacote_pasta(pacote_temp())} else {pasta.clone()}
+    if raiz.is_empty() {return .Err("Não foi possível criar pasta para a revisão.")}
+    if !(std.sys.Fs.exists(raiz) ?? false) {
+        if PacoteWin.criar(std.sys.utf8_to_utf16_nul(raiz),0)==0 {return .Err("Não foi possível criar pasta para a revisão.")}
+    }
+    let json_path=std.path.join_in(.Windows,raiz,"review.json")
+    let md_path=std.path.join_in(.Windows,raiz,"review.md")
+    for path in [json_path.clone(),md_path.clone()] {
+        if std.sys.Fs.exists(path) ?? true {return .Err("A revisão já existe na pasta escolhida.")}
+    }
+    for q in numeros {
+        let path=std.path.join_in(.Windows,raiz,"quadro_$q.png")
+        if std.sys.Fs.exists(path) ?? true {return .Err("A revisão já tem o quadro $q na pasta escolhida.")}
+    }
+    let nome=foto_nome(arquivo)
+    let imagens=""
+    let md="# Revisão · $nome\n\nArquivo: $arquivo\n\n## Notas\n\n"
+    for nota in s.notas.lista {
+        let marca=if nota.feita {"x"} else {" "}
+        md="$md- [$marca] ${nota.id} · ${nota.autor} · ${nota.texto}\n"
+    }
+    if !doc.marcadores.is_empty() {md="$md\n## Marcadores\n\n"}
+    for m in doc.marcadores {md="$md- Quadro ${m.quadro} · ${m.texto}\n"}
+    if !numeros.is_empty() {md="$md\n## Quadros anotados\n\n"}
+    for q in numeros {
+        if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+        let .Some(indice)=mcp_procurar(seq,s,q) else {continue}
+        let pixels:Vec<u8>=Vec.filled(inf.w.to_u64()*inf.h.to_u64()*4,0)
+        if !pacote_decodificar(arquivo,seq,inf,indice,camada,s.stops,cor,mix,mut pixels) {return .Err("Não foi possível ler o quadro $q.")}
+        for a in doc.anotacoes {
+            if a.quadro==q {for t in a.tracos {mcp_linha_revisao(mut pixels,t,inf.w,inf.h)}}
+        }
+        for t in doc.anotacoes_trecho {
+            if t.ini<=q && q<=t.fim {mcp_linha_revisao(mut pixels,t.pontos,inf.w,inf.h)}
+        }
+        if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+        let png_nome="quadro_$q.png"
+        let path=std.path.join_in(.Windows,raiz,png_nome)
+        if !revisao_escrever_novo(path,png(pixels,inf.w,inf.h)) {return .Err("Não foi possível escrever o quadro $q.")}
+        if !imagens.is_empty() {imagens="$imagens,"}
+        imagens="$imagens{\"quadro\":$q,\"png\":\"$png_nome\"}"
+        md="$md- [Quadro $q]($png_nome)\n"
+    }
+    if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+    let notas=json_campo(mcp_json(mcp_notas(s.notas,seq,s)),"notas")
+    let dados="{\"shot\":${mcp_citar(nome)},\"versao\":${mcp_versao(arquivo)},\"arquivo\":${mcp_citar(arquivo)},\"notas\":${std.json.encode(notas)},\"marcadores\":${std.json.encode(doc.marcadores)},\"anotacoes_trecho\":${std.json.encode(doc.anotacoes_trecho)},\"imagens\":[$imagens]}"
+    if !revisao_escrever_novo(json_path,std.bytes.of_str(dados)) ||
+       !revisao_escrever_novo(md_path,std.bytes.of_str(md)) {return .Err("Não foi possível gravar o relatório de revisão.")}
+    .Ok(RevisaoExportada {pasta:move raiz,review_md:move md_path,review_json:move json_path})
+}
+
+
+priv fn mcp_desenho_json(path:str,a:Desenho)->str {
+    "{\"arquivo\":${mcp_citar(path)},\"shot\":${mcp_citar(foto_nome(path))},\"versao\":${mcp_versao(path)},\"quadro\":${a.quadro},\"tracos\":${std.json.encode(a.tracos)}}"
+}
+
+test "A revisão cria os seus arquivos sem substituir conteúdo anterior" {
+    provide {std.sys.MemFs} {
+        assert revisao_escrever_novo("review.json",std.bytes.of_str("preserve"))
+        assert !revisao_escrever_novo("review.json",std.bytes.of_str("replace"))
+        assert std.sys.Fs.read_text("review.json")?=="preserve"
+    }
+}

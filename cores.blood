@@ -1,0 +1,254 @@
+namespace motor
+
+// BGRA8 stores display-referred sRGB and straight alpha.
+priv fn cor_linear(byte: u8) -> f64 {
+    let v = byte.to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn cor_srgb(v: f64) -> f64 {
+    let x = std.f64.clamp(v, 0.0, 1.0)
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+priv fn cor_byte(v: f64) -> u8 {
+    (std.f64.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+priv fn cor_luma(r: f64, g: f64, b: f64) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv const COR_FAIXAS: [[u8; 3]; 13] = [
+    [64, 0, 115], [38, 26, 179], [0, 64, 230], [0, 128, 255],
+    [0, 191, 230], [26, 204, 153], [51, 204, 51], [166, 217, 26],
+    [242, 230, 26], [255, 166, 13], [255, 102, 13], [230, 13, 13], [255, 217, 217]
+]
+
+// Independent channel transforms need only one conversion for each possible input byte.
+priv fn cor_tabela(mut pixels: [u8], canal: u64, ganho: f64, sombras: bool) {
+    let tabela = [0u8; 256]
+    for i in 0..256 {
+        let lin = if canal == 4 { i.to_f64() / 255.0 } else { cor_linear(i.to_u8()) }
+        let tela = cor_srgb(lin * ganho)
+        tabela[i] = cor_byte(if sombras { std.f64.pow(tela, 1.0 / 3.0) } else { tela })
+    }
+    if canal >= 1 && canal <= 4 {
+        let k = if canal == 4 { 3 } else { 3 - canal }
+        for p in 0..(pixels.len() / 4) {
+            let i = p * 4
+            let tom = tabela[pixels[i + k].to_u64()]
+            pixels[i] = tom
+            pixels[i + 1] = tom
+            pixels[i + 2] = tom
+        }
+    } else {
+        for p in 0..(pixels.len() / 4) {
+            let i = p * 4
+            pixels[i] = tabela[pixels[i].to_u64()]
+            pixels[i + 1] = tabela[pixels[i + 1].to_u64()]
+            pixels[i + 2] = tabela[pixels[i + 2].to_u64()]
+        }
+    }
+}
+
+priv fn cor_processar(mut pixels: [u8], largura: u64, canal: u64, stops: f64, diag: u64) {
+    let ev = if std.f64.is_nan(stops) { 0.0 } else { std.f64.clamp(stops, -64.0, 64.0) }
+    if canal == 0 && ev == 0.0 && diag == 0 { return }
+    let ganho = std.f64.pow(2.0, ev - (if diag == 2 { 4.0 } else { 0.0 }))
+    if canal != 5 && diag <= 2 {
+        cor_tabela(mut pixels, canal, ganho, diag == 1)
+        return
+    }
+    // Decode a byte at most once per frame.
+    let tabela = [0.0f64; 256]
+    for v in 0..256 { tabela[v] = cor_linear(v.to_u8()) }
+    let comp = [0.0f64; 3]
+    for p in 0..(pixels.len() / 4) {
+        let i = p * 4
+        let b = tabela[pixels[i].to_u64()]
+        let g = tabela[pixels[i + 1].to_u64()]
+        let r = tabela[pixels[i + 2].to_u64()]
+        let a = pixels[i + 3].to_f64() / 255.0
+        let bruto = cor_luma(r, g, b)
+        if diag == 7 {
+            let faixa = if bruto == 0.0 { 0 } else {
+                std.f64.clamp(std.f64.floor(std.f64.log2(bruto / 0.18) + 0.5), -6.0, 6.0).to_i64() + 6
+            }
+            let rgb = COR_FAIXAS[faixa.to_u64()]
+            pixels[i] = rgb[2]
+            pixels[i + 1] = rgb[1]
+            pixels[i + 2] = rgb[0]
+        } else {
+            let cinza = match canal {
+                1 => r, 2 => g, 3 => b, 4 => a, _ => bruto
+            }
+            comp[0] = if canal == 0 || canal > 5 { b } else { cinza }
+            comp[1] = if canal == 0 || canal > 5 { g } else { cinza }
+            comp[2] = if canal == 0 || canal > 5 { r } else { cinza }
+            if diag == 8 || diag == 9 {
+                let claro = largura != 0 && ((p % largura / 12 + p / largura / 12) & 1) != 0
+                let fundo: f64 = if claro { 0.2 } else { 0.03 }
+                comp[0] = b * ganho * a + (if diag == 8 { fundo } else { 0.01f64 }) * (1.0 - a)
+                comp[1] = g * ganho * a + (if diag == 8 { fundo } else { 0.01f64 }) * (1.0 - a)
+                comp[2] = r * ganho * a + (if diag == 8 { fundo } else { 0.5f64 }) * (1.0 - a)
+            } else {
+                for k in 0..3 { comp[k] *= ganho }
+            }
+            for k in 0..3 { comp[k] = cor_srgb(comp[k]) }
+            let l = cor_luma(comp[2], comp[1], comp[0])
+            for k in 0..3 {
+                let v = match diag {
+                    1 => std.f64.pow(comp[k], 1.0 / 3.0),
+                    3 => l + (comp[k] - l) * 4.0,
+                    6 => if bruto == 0.0 { if k == 0 { 1.0 } else { 0.0 } } else { l },
+                    _ => comp[k]
+                }
+                pixels[i + k] = cor_byte(v)
+            }
+        }
+    }
+}
+
+// Channel: RGB, R, G, B, A, L (0..5). Diagnostic IDs follow the reference UI.
+// Preserves input alpha and ignores incomplete trailing pixel bytes.
+priv fn cor_tamanho(pixels: [u8], w: i32, h: i32) -> bool {
+    w > 0 && h > 0 && pixels.len() == w.to_u64() * h.to_u64() * 4
+}
+
+// Uses frame dimensions for the checkerboard and the clamped 3x3 high-pass.
+pub fn colorir_quadro(mut pixels: [u8], w: i32, h: i32, canal: u64, stops: f64, diag: u64) {
+    if !cor_tamanho(pixels, w, h) { return }
+    let width = w.to_u64()
+    cor_processar(mut pixels, width, canal, stops, diag)
+    if diag != 4 { return }
+
+    let height = h.to_u64()
+    let copia = Vec.with_capacity_u8(pixels.len())
+    copia.push_bytes(pixels)
+    for y in 0..height {
+        let y0 = if y > 0 { y - 1 } else { y }
+        let y1 = if y + 1 < height { y + 1 } else { y }
+        for x in 0..width {
+            let x0 = if x > 0 { x - 1 } else { x }
+            let x1 = if x + 1 < width { x + 1 } else { x }
+            let i = (y * width + x) * 4
+            for k in 0..3 {
+                let soma: u64 = 0
+                for yy in [y0, y, y1] {
+                    for xx in [x0, x, x1] {
+                        soma += copia[(yy * width + xx) * 4 + k].to_u64()
+                    }
+                }
+                let dif = std.f64.abs(copia[i + k].to_f64() - soma.to_f64() / 9.0)
+                pixels[i + k] = cor_byte(dif * 8.0 / 255.0)
+            }
+        }
+    }
+}
+
+// Both frames must have the same dimensions and display transform.
+pub fn colorir_temporal(mut pixels: [u8], anterior: [u8]) {
+    if pixels.len() != anterior.len() { return }
+    for p in 0..(pixels.len() / 4) {
+        for k in 0..3 {
+            let i = p * 4 + k
+            let dif = std.f64.abs(pixels[i].to_f64() - anterior[i].to_f64())
+            pixels[i] = cor_byte(dif * 8.0 / 255.0)
+        }
+    }
+}
+
+priv fn cor_le(mut bytes: [u8], at: u64, valor: u32, tamanho: u64) {
+    for i in 0..tamanho { bytes[at + i] = ((valor >> (i * 8).to_u32()) & 255).to_u8() }
+}
+
+// Top-down BITMAPV4HEADER with explicit BGRA masks. Empty on invalid dimensions.
+pub struct ScopesRgb {
+    hist: Vec<u8>,
+    onda: Vec<u8>,
+    vetor: Vec<u8>
+}
+
+// Reuse brightness for each occupied density, including sparse high peaks.
+priv fn cor_brilho(n: u32, pico: f64, mut tabela: [u8]) -> u8 {
+    if n == 0 { return 16 }
+    let i = n.to_u64()
+    if i < tabela.len() && tabela[i] != 0 { return tabela[i] }
+    let v = (48.0 + 207.0 * std.f64.ln(1.0 + n.to_f64()) / pico).to_u8()
+    if i < tabela.len() { tabela[i] = v }
+    v
+}
+
+// Display-transformed BGRA8, uniform exposure/OCIO, before channels and diagnostics.
+// Returns opaque BGRA8 textures, histogram 256x96, waveform and vectorscope 256x256.
+pub fn scopes(pixels: [u8], w: i32, h: i32) -> ScopesRgb {
+    let hist = Vec.new<u8>()
+    let onda = Vec.new<u8>()
+    let vetor = Vec.new<u8>()
+    if !cor_tamanho(pixels, w, h) { return ScopesRgb { hist, onda, vetor } }
+
+    let largura = w.to_u64()
+    let altura = h.to_u64()
+    let passo = std.f64.ceil(std.f64.sqrt((largura * altura).to_f64() / 250000.0)).to_u64()
+    let hc = Vec.filled<u32>(256 * 3, 0)
+    let oc = Vec.filled<u32>(256 * 256 * 3, 0)
+    let vc = Vec.filled<u32>(256 * 256, 0)
+    for sy in 0..((altura + passo - 1) / passo) {
+        let y = sy * passo
+        for sx in 0..((largura + passo - 1) / passo) {
+            let x = sx * passo
+            let p = (y * largura + x) * 4
+            let c0 = x * 256 / largura
+            let limite = (x + passo) * 256 / largura
+            let c1 = if limite > 256 { 256 } else if limite <= c0 { c0 + 1 } else { limite }
+            for k in 0..3 {
+                let bin = pixels[p + k].to_u64()
+                hc[bin * 3 + k] += 1
+                let fila = (255 - bin) * 256
+                for c in c0..c1 { oc[(fila + c) * 3 + k] += 1 }
+            }
+            let b = pixels[p].to_f64() / 255.0
+            let g = pixels[p + 1].to_f64() / 255.0
+            let r = pixels[p + 2].to_f64() / 255.0
+            let l = cor_luma(r, g, b)
+            let vx = cor_byte(0.5 + (b - l) / 1.8556).to_u64()
+            let vy = cor_byte(0.5 - (r - l) / 1.5748).to_u64()
+            vc[vy * 256 + vx] += 1
+        }
+    }
+
+    let hp: u32 = 1
+    for i in 3..765 { if hc[i] > hp { hp = hc[i] } }
+    let op: u32 = 1
+    for n in oc { if n > op { op = n } }
+    let vp: u32 = 1
+    for n in vc { if n > vp { vp = n } }
+    let ot = [0u8; 1024]
+    let vt = [0u8; 1024]
+    let ol = std.f64.ln(1.0 + op.to_f64())
+    let vl = std.f64.ln(1.0 + vp.to_f64())
+
+    let hist = Vec.filled<u8>(256 * 96 * 4, 16)
+    let onda = Vec.filled<u8>(256 * 256 * 4, 16)
+    let vetor = Vec.filled<u8>(256 * 256 * 4, 16)
+    for y in 0..96 {
+        for x in 0..256 {
+            let i = (y * 256 + x) * 4
+            for k in 0..3 {
+                if hc[x * 3 + k].to_u64() * 96 > (95 - y) * hp.to_u64() {
+                    hist[i + k] = 208
+                }
+            }
+            hist[i + 3] = 255
+        }
+    }
+    for i in 0..(256 * 256) {
+        for k in 0..3 { onda[i * 4 + k] = cor_brilho(oc[i * 3 + k], ol, mut ot) }
+        onda[i * 4 + 3] = 255
+        let v = cor_brilho(vc[i], vl, mut vt)
+        for k in 0..3 { vetor[i * 4 + k] = v }
+        vetor[i * 4 + 3] = 255
+    }
+    ScopesRgb { hist, onda, vetor }
+}

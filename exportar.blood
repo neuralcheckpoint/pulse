@@ -1,0 +1,253 @@
+namespace motor
+
+priv const EXPORTAR_FILTRO: str = "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv"
+
+pub struct Exportacao {
+    pub caminho: str = ""
+    pub feitos: u64 = 0
+    pub total: u64 = 0
+    pub pronta: bool = true
+    pub erro: str = ""
+    handle: u64 = 0
+    job: u64 = 0
+    linha: Vec<u8> = []
+    temporario: str = ""
+    roteiro: str = ""
+    origem_sondada: str = ""
+    primeiro: u64 = 0
+    sondados: u64 = 0
+    inicio_pts: f64 = 0.0
+    ultimo_pts: f64 = 0.0
+    fim_pts: f64 = 0.0
+    fim_duracao: f64 = 0.0
+    fps_fonte: f64 = 0.0
+    pts_invalidos: bool = false
+}
+
+pub fn exportar_novo() -> Exportacao {
+    Exportacao {}
+}
+
+priv fn exportar_apagar(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    let _ = std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) ?? ()
+}
+
+priv fn exportar_temporario(destino: str) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(destino) ?? true { return "" }
+    let (pid, nonce) = std.sys.Fs.temp_seed(destino)
+    let path = "${destino}.pulsetmp-$pid-$nonce"
+    let ok = try {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        std.sys.Fs.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { move path } else { "" }
+}
+
+priv fn exportar_opcoes(mut args: Vec<str>) {
+    let saida: Vec<str> = ["-c:v", "libx264", "-crf", "16", "-preset", "medium",
+        "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+        "-color_trc", "bt709", "-movflags", "+faststart", "-progress", "pipe:1", "-f", "mp4"]
+    for arg in saida { args.push(arg.clone()) }
+}
+
+pub fn exportar_iniciar(mut e: Exportacao, origem: str, ini: u64, fim: u64, fps: f64, destino: str) -> bool
+    needs { VideoWin, std.sys.Fs } {
+    if !e.pronta { return false }
+    e = Exportacao { caminho: destino.clone() }
+    if origem.is_empty() || origem.contains("\0") || destino.is_empty() || destino.contains("\0") ||
+        ini > fim || fim == std.u64.MAX || !std.f64.is_finite(fps) || fps <= 0.0 {
+        e.erro = "Origem, destino ou intervalo inválido."
+        return false
+    }
+    let n = fim - ini + 1
+    e.temporario = exportar_temporario(destino)
+    if e.temporario.is_empty() {
+        e.erro = "O destino deve ser um arquivo novo em uma pasta existente."
+        return false
+    }
+    let args: Vec<str> = ["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_frames",
+        "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
+        "-of", "compact=p=1:nk=0", "-i", origem.clone()]
+    e.handle = video_spawn("ffprobe.exe", args)
+    if e.handle == 0 {
+        exportar_apagar(e.temporario)
+        e.erro = "Não foi possível iniciar o FFprobe."
+        return false
+    }
+    e.origem_sondada = origem.clone()
+    e.primeiro = ini
+    e.fps_fonte = fps
+    e.total = n
+    e.pronta = false
+    true
+}
+
+priv fn exportar_ler_pts(mut e: Exportacao, linha: str) {
+    if !linha.starts_with("frame|") || e.sondados > e.primeiro + e.total { return }
+    let indice = e.sondados
+    e.sondados += 1
+    let limite = e.primeiro + e.total
+    if indice != e.primeiro && indice != limite - 1 && indice != limite { return }
+    let pts: f64 = std.f64.INFINITY
+    let duracao: f64 = 0.0
+    for campo in linha.split("|") {
+        let par = campo.split("=")
+        if par.len() != 2 { continue }
+        if par[0] == "best_effort_timestamp_time" { pts = std.num.parse_f64(par[1]) ?? std.f64.INFINITY }
+        if par[0] == "duration_time" || par[0] == "pkt_duration_time" {
+            let valor = std.num.parse_f64(par[1]) ?? 0.0
+            if std.f64.is_finite(valor) && valor > 0.0 { duracao = valor }
+        }
+    }
+    if !std.f64.is_finite(pts) { e.pts_invalidos = true }
+    if indice == e.primeiro { e.inicio_pts = pts }
+    if indice == limite - 1 {
+        e.ultimo_pts = pts
+        e.fim_duracao = if duracao > 0.0 { duracao } else { 1.0 / e.fps_fonte }
+    }
+    if indice == limite { e.fim_pts = pts }
+}
+
+priv fn exportar_gerar_video(mut e: Exportacao) needs { VideoWin } {
+    let limite = e.primeiro + e.total
+    let inicio = e.inicio_pts
+    let fim = if e.sondados > limite { e.fim_pts } else { e.ultimo_pts + e.fim_duracao }
+    let duracao_final = fim - e.ultimo_pts
+    if e.pts_invalidos || e.sondados < limite || e.ultimo_pts < inicio ||
+        !std.f64.is_finite(duracao_final) || duracao_final <= 0.0 {
+        e.erro = "Não foi possível determinar o tempo do trecho solicitado."
+        return
+    }
+    // Use the same decode order as the player and the original clock for audio.
+    let video = "trim=start_frame=${e.primeiro}:end_frame=$limite,setpts=PTS-STARTPTS,$EXPORTAR_FILTRO"
+    let audio = "atrim=start=$inicio:end=$fim,asetpts=PTS-($inicio)/TB"
+    // MP4 otherwise assigns a nominal frame duration to the end of a VFR clip.
+    let ultimo = e.total - 1
+    let duracao = "setts=pts=PTS:dts=DTS:duration=if(eq(N\\,$ultimo)\\,round($duracao_final/TB)\\,DURATION)"
+    let args: Vec<str> = ["-v", "error", "-xerror", "-nostdin", "-y", "-protocol_whitelist", "file",
+        "-copyts", "-i", e.origem_sondada.clone(), "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", video, "-af", audio, "-fps_mode", "passthrough", "-enc_time_base:v", "demux",
+        "-bf", "0", "-bsf:v", duracao, "-c:a", "aac", "-b:a", "256k"]
+    exportar_opcoes(mut args)
+    args.push("file:${e.temporario}")
+    e.handle = video_spawn("ffmpeg.exe", args)
+    if e.handle == 0 {
+        e.erro = "Não foi possível iniciar o FFmpeg."
+    }
+}
+
+priv fn exportar_atualizar_sonda(mut e: Exportacao, n: u64, termino: Option<bool>) -> bool needs { VideoWin, std.sys.Fs } {
+    let completo = e.sondados > e.primeiro + e.total
+    if !completo && n != 0 { return false }
+    if !completo && termino == .None { return false }
+    video_stop(e.handle)
+    e.handle = 0
+    e.linha.clear()
+    if completo || termino == .Some(true) { exportar_gerar_video(mut e) }
+    else { e.erro = "O FFprobe não concluiu a leitura dos tempos do vídeo." }
+    e.origem_sondada = ""
+    if e.handle == 0 {
+        e.pronta = true
+        exportar_apagar(e.temporario)
+    }
+    true
+}
+
+pub fn exportar_atualizar(mut e: Exportacao) -> bool needs { VideoWin, MudancasArquivoWin, std.sys.Fs } {
+    if e.handle == 0 { return false }
+    let termino = video_saida(e.handle)
+    let anteriores = e.feitos
+    let bloco: Vec<u8> = Vec.filled(4096, 0)
+    let n = video_pipe_disponivel(e.handle, mut bloco)
+    for byte in bloco.view_of()[0..n] {
+        if byte == '\n' {
+            let linha = std.text.from_utf8_slice(e.linha.view_of()) ?? ""
+            if !e.origem_sondada.is_empty() { exportar_ler_pts(mut e, linha) }
+            else if linha.starts_with("frame=") {
+                let q = std.num.parse_u64(linha[6..linha.len()].trim()) ?? e.feitos
+                e.feitos = std.num.min(q, e.total)
+            }
+            e.linha.clear()
+        } else if e.linha.len() < 4096 { e.linha.push(byte) }
+    }
+    if !e.origem_sondada.is_empty() { return exportar_atualizar_sonda(mut e, n, termino) }
+    if n != 0 { return anteriores != e.feitos }
+    let .Some(ok) = termino else { return false }
+    let encerrou = exportar_encerrar(mut e)
+    if !ok || !encerrou { e.erro = "O FFmpeg não concluiu a exportação. Confira o vídeo e se o destino está livre." }
+    else if e.feitos != e.total { e.erro = "A fonte terminou antes do fim solicitado." }
+    else if !mudancas_publicar(e.temporario, e.caminho) { e.erro = "Não foi possível publicar o trecho. Confira se o destino existe." }
+    if !e.erro.is_empty() { exportar_apagar(e.temporario) }
+    exportar_apagar(e.roteiro)
+    true
+}
+
+priv fn exportar_encerrar(mut e:Exportacao) -> bool needs {VideoWin} {
+    let encerrou=video_job_fechar(e.job)
+    e.job=0
+    video_stop(e.handle)
+    e.handle=0
+    e.pronta=true
+    encerrou
+}
+
+pub fn exportar_cancelar(mut e: Exportacao) needs { VideoWin, std.sys.Fs } {
+    if e.handle == 0 { return }
+    let encerrou=exportar_encerrar(mut e)
+    exportar_apagar(e.temporario)
+    exportar_apagar(e.roteiro)
+    e.erro=if encerrou {"Exportação cancelada."} else {"Exportação interrompida. Não foi possível confirmar o fim do FFmpeg."}
+}
+
+pub fn exportar_texto(e: Exportacao) -> str {
+    if !e.erro.is_empty() { return e.erro.clone() }
+    if !e.pronta { return "Exportando ${e.feitos}/${e.total}" }
+    if e.caminho.is_empty() { return "" }
+    let nome = std.path.file_name_view_in(.Windows, e.caminho) ?? e.caminho.clone()
+    "Exportado: $nome"
+}
+
+// Called by CLI before creating the player window.
+pub fn exportar_aguardar(mut e: Exportacao) -> u8 needs { VideoWin, MudancasArquivoWin, std.sys.Fs, std.sys.Stdio } {
+    while !e.pronta {
+        let _ = exportar_atualizar(mut e)
+        if !e.pronta { VideoWin.pausar(10) }
+    }
+    if !e.erro.is_empty() {
+        std.sys.Stdio.eprintln(e.erro)
+        return 1
+    }
+    let _ = std.sys.Stdio.write_out("${e.caminho}\n") ?? ()
+    0
+}
+
+pub fn exportar_cli(args: [str]) -> u8 needs { VideoWin, MudancasArquivoWin, std.sys.Fs, std.sys.Stdio } {
+    if args.len != 5 {
+        std.sys.Stdio.eprintln("Uso: --exportar ORIGEM INÍCIO FIM DESTINO.mp4 (quadros de base zero, inclusive)")
+        return 2
+    }
+    let origem = args[1]
+    let destino = args[4]
+    let ini = std.num.parse_u64(args[2]) ?? std.u64.MAX
+    let fim = std.num.parse_u64(args[3]) ?? std.u64.MAX
+    if origem.contains("\0") || !arquivo_serie(origem) { return 2 }
+    let e = exportar_novo()
+    if video_is_exr(origem) {
+        let cor = ExrCor {}
+        let exr = exr_sondar(origem, cor)
+        if !exr.erro.is_empty() {
+            std.sys.Stdio.eprintln(exr.erro)
+            return 1
+        }
+        let meta = exr_video(exr)
+        let seq = serie(origem)
+        let _ = exportar_exr_iniciar(mut e, origem, seq, ini, fim, meta, exr.camadas[0], 0.0, cor, destino)
+    } else {
+        let meta = sondar(origem)
+        if ini > fim || fim >= meta.total || meta.imagem { return 2 }
+        let _ = exportar_iniciar(mut e, origem, ini, fim, meta.fps, destino)
+    }
+    exportar_aguardar(mut e)
+}

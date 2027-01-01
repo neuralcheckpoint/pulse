@@ -1,0 +1,300 @@
+namespace motor
+
+priv const ESTAB_RAIO: i32 = 16
+priv const ESTAB_BUSCA: i32 = 48
+priv const ESTAB_LADO: i32 = 33
+priv const ESTAB_AREA: i32 = 129
+priv const ESTAB_MAPA: i32 = 97
+
+@derive(Copy)
+priv struct EstabPos { q:u64, x:f64, y:f64, ok:bool }
+priv struct Estab {
+    ativo:bool=false, aviso:str="", x:f64=0.0, y:f64=0.0,
+    dx:f64=0.0, dy:f64=0.0, perdido:bool=false,
+    modelo:Vec<f64>=[], energia:f64=0.0, vistos:Vec<EstabPos>=[],
+    ultimo:u64=std.u64.MAX,
+}
+
+priv fn estab_pixel(p:[u8],w:i32,h:i32,x:i32,y:i32)->f64 {
+    let px=std.num.min(w-1,std.num.max(0,x))
+    let py=std.num.min(h-1,std.num.max(0,y))
+    let i=(py.to_u64()*w.to_u64()+px.to_u64())*4
+    cor_luma(p[i+2].to_f64(),p[i+1].to_f64(),p[i].to_f64())/255.0
+}
+
+priv fn estab_novo(p:[u8],w:i32,h:i32,q:u64,x:f64,y:f64)->Estab {
+    if w<=0 || h<=0 || p.len!=w.to_u64()*h.to_u64()*4 {return Estab {aviso:"o quadro ainda não foi lido"}}
+    let cx=std.f64.round(x).to_i32()
+    let cy=std.f64.round(y).to_i32()
+    let modelo:Vec<f64>=[]
+    for j in 0..ESTAB_LADO {
+        for i in 0..ESTAB_LADO {
+            modelo.push(estab_pixel(p,w,h,cx-ESTAB_RAIO+i,cy-ESTAB_RAIO+j))
+        }
+    }
+    estab_modelo(move modelo,q,x,y)
+}
+
+priv fn estab_modelo(move modelo:Vec<f64>,q:u64,x:f64,y:f64)->Estab {
+    let media:f64=0.0
+    for l in modelo {media+=l}
+    media/=modelo.len().to_f64()
+    let energia:f64=0.0
+    for i in 0..modelo.len() {
+        modelo[i]-=media
+        energia+=modelo[i]*modelo[i]
+    }
+    if energia/modelo.len().to_f64()<(1.5/255.0)*(1.5/255.0) {
+        return Estab {aviso:"ponto sem textura: escolha um canto ou detalhe"}
+    }
+    Estab {ativo:true,x:x,y:y,modelo:move modelo,energia:energia,
+           vistos:[EstabPos {q:q,x:x,y:y,ok:true}],ultimo:q}
+}
+
+// Fit a parabola through the three adjacent costs.
+priv fn estab_fino(a:f64,b:f64,m:f64)->f64 {
+    let d=a-2.0*m+b
+    if d>0.0 {std.f64.clamp(0.5*(a-b)/d,-0.5,0.5)} else {0.0}
+}
+
+priv fn estab_buscar(e:Estab,p:[u8],w:i32,h:i32,q:u64,x:f64,y:f64)->EstabPos needs {VideoWin} {
+    let cx=std.f64.round(std.f64.clamp(x,-64.0,w.to_f64()+64.0)).to_i32()
+    let cy=std.f64.round(std.f64.clamp(y,-64.0,h.to_f64()+64.0)).to_i32()
+    let area:Vec<f64>=[]
+    for j in 0..ESTAB_AREA {
+        for i in 0..ESTAB_AREA {
+            area.push(estab_pixel(p,w,h,cx-ESTAB_RAIO-ESTAB_BUSCA+i,cy-ESTAB_RAIO-ESTAB_BUSCA+j))
+        }
+    }
+    estab_buscar_area(e,area,q,cx,cy)
+}
+
+priv fn estab_buscar_area(e:Estab,area:[f64],q:u64,cx:i32,cy:i32)->EstabPos needs {VideoWin} {
+    if area.len!=129*129 || e.modelo.len()!=33*33 {return EstabPos {q:q,x:0.0,y:0.0,ok:false}}
+    let mapa:Vec<f64>=Vec.filled(97*97,0.0)
+    VideoWin.custos_h(area,e.modelo,e.energia,mut mapa)
+    let melhor:f64=1e100
+    let mx:i32=0
+    let my:i32=0
+    for oy in 0..ESTAB_MAPA {
+        for ox in 0..ESTAB_MAPA {
+            let custo=mapa[(oy*ESTAB_MAPA+ox).to_u64()]
+            if custo<melhor {melhor=custo;mx=ox;my=oy}
+        }
+    }
+    if melhor>0.5*e.energia {return EstabPos {q:q,x:0.0,y:0.0,ok:false}}
+    let m=(my*ESTAB_MAPA+mx).to_u64()
+    let passo=ESTAB_MAPA.to_u64()
+    let fx=if mx>0 && mx<ESTAB_MAPA-1 {estab_fino(mapa[m-1],mapa[m+1],melhor)} else {0.0}
+    let fy=if my>0 && my<ESTAB_MAPA-1 {estab_fino(mapa[m-passo],mapa[m+passo],melhor)} else {0.0}
+    EstabPos {q:q,ok:true,x:(cx-ESTAB_BUSCA+mx).to_f64()+fx+e.x-std.f64.round(e.x),
+                          y:(cy-ESTAB_BUSCA+my).to_f64()+fy+e.y-std.f64.round(e.y)}
+}
+
+priv fn estab_prever(mut e:Estab,q:u64)->Option<(EstabPos,f64,f64)> {
+    if !e.ativo || e.ultimo==q {return .None}
+    let d0=std.u64.MAX
+    let d1=std.u64.MAX
+    let k0:u64=0
+    let k1:u64=0
+    for i in 0..e.vistos.len() {
+        let candidato=e.vistos[i]
+        if candidato.q==q {
+            e.ultimo=q
+            e.perdido=!candidato.ok
+            if candidato.ok {e.dx=candidato.x-e.x;e.dy=candidato.y-e.y}
+            return .None
+        }
+        if !candidato.ok {continue}
+        let d=std.num.max(candidato.q,q)-std.num.min(candidato.q,q)
+        if d<d0 {d1=d0;k1=k0;d0=d;k0=i}
+        else if d<d1 {d1=d;k1=i}
+    }
+    let a=e.vistos[k0]
+    let x=a.x
+    let y=a.y
+    if d1!=std.u64.MAX {
+        let b=e.vistos[k1]
+        let t=(q.to_f64()-a.q.to_f64())/(a.q.to_f64()-b.q.to_f64())
+        x+=(a.x-b.x)*t
+        y+=(a.y-b.y)*t
+    }
+    .Some((a,x,y))
+}
+
+priv fn estab_aplicar(mut e:Estab,q:u64,pos:EstabPos) {
+    e.ultimo=q
+    e.perdido=!pos.ok
+    if pos.ok {e.dx=pos.x-e.x;e.dy=pos.y-e.y}
+    e.vistos.push(pos)
+}
+
+priv fn estab_seguir(mut e:Estab,p:[u8],w:i32,h:i32,q:u64) needs {VideoWin} {
+    if w<=0 || h<=0 || p.len!=w.to_u64()*h.to_u64()*4 {return}
+    let .Some((a,x,y))=estab_prever(mut e,q) else {return}
+    let pos=estab_buscar(e,p,w,h,q,x,y)
+    if !pos.ok && (x!=a.x || y!=a.y) {pos=estab_buscar(e,p,w,h,q,a.x,a.y)}
+    estab_aplicar(mut e,q,pos)
+}
+
+priv fn estab_decodificar(bytes:[u8],inicio:u64,n:u64)->Vec<f64> {
+    let luma:Vec<f64>=Vec.with_capacity(n)
+    for i in inicio..inicio+n {luma.push(sonda_float(bytes,i*4))}
+    move luma
+}
+
+priv fn estab_novo_exr(mut reg:RegistroWorker,f:RegistroExr,q:u64,x:f64,y:f64)->Estab needs {VideoWin} {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) ||
+       x<0.0 || y<0.0 || x>=f.w.to_f64() || y>=f.h.to_f64() {
+        return Estab {aviso:"ponto fora do quadro"}
+    }
+    let cx=std.f64.round(x).to_i32()
+    let cy=std.f64.round(y).to_i32()
+    let n=(ESTAB_LADO*ESTAB_LADO).to_u64()
+    let bytes=registro_exr_ler(mut reg,f,"recorte",["$ESTAB_RAIO","$cx","$cy"],n)
+    if bytes.is_empty() {return Estab {aviso:"o quadro linear ainda não foi lido"}}
+    estab_modelo(estab_decodificar(bytes,0,n),q,x,y)
+}
+
+priv fn estab_seguir_exr(mut e:Estab,mut reg:RegistroWorker,f:RegistroExr,q:u64) needs {VideoWin} {
+    let .Some((a,x,y))=estab_prever(mut e,q) else {return}
+    let cx=std.f64.round(std.f64.clamp(x,-64.0,f.w.to_f64()+64.0)).to_i32()
+    let cy=std.f64.round(std.f64.clamp(y,-64.0,f.h.to_f64()+64.0)).to_i32()
+    let ax=std.f64.round(a.x).to_i32()
+    let ay=std.f64.round(a.y).to_i32()
+    let raio=ESTAB_RAIO+ESTAB_BUSCA
+    let coordenadas:Vec<str>=["$raio","$cx","$cy"]
+    let n=(ESTAB_AREA*ESTAB_AREA).to_u64()
+    let repetir=cx!=ax || cy!=ay
+    if repetir {coordenadas.push("$ax");coordenadas.push("$ay")}
+    let bytes=registro_exr_ler(mut reg,f,"recorte",coordenadas,if repetir {2*n} else {n})
+    let pos=EstabPos {q:q,x:0.0,y:0.0,ok:false}
+    if !bytes.is_empty() {
+        let area=estab_decodificar(bytes,0,n)
+        pos=estab_buscar_area(e,area,q,cx,cy)
+        if !pos.ok && repetir {
+            let area=estab_decodificar(bytes,n,n)
+            pos=estab_buscar_area(e,area,q,ax,ay)
+        }
+    }
+    estab_aplicar(mut e,q,pos)
+}
+
+priv fn estab_tecla_exr(mut e:Estab,mut reg:RegistroWorker,f:RegistroExr,q:u64,r:RetVisor,mx:i32,my:i32) needs {VideoWin} {
+    if e.ativo {e=Estab {};return}
+    if q==std.u64.MAX || f.w<=0 || f.h<=0 || !visor_dentro(r,mx,my) {return}
+    let x=(mx-r.x).to_f64()*f.w.to_f64()/r.w.to_f64()
+    let y=(my-r.y).to_f64()*f.h.to_f64()/r.h.to_f64()
+    e=estab_novo_exr(mut reg,f,q,x,y)
+}
+
+priv fn estab_tecla(mut e:Estab,p:[u8],iw:i32,ih:i32,q:u64,r:RetVisor,mx:i32,my:i32) {
+    if e.ativo {e=Estab {};return}
+    if q==std.u64.MAX || iw<=0 || ih<=0 || !visor_dentro(r,mx,my) {return}
+    let x=(mx-r.x).to_f64()*iw.to_f64()/r.w.to_f64()
+    let y=(my-r.y).to_f64()*ih.to_f64()/r.h.to_f64()
+    e=estab_novo(p,iw,ih,q,x,y)
+}
+
+priv fn estab_ret(e:Estab,r:RetVisor,iw:i32,ih:i32)->RetVisor {
+    if !e.ativo || iw<=0 || ih<=0 {return r}
+    RetVisor {x:r.x-std.f64.round(e.dx*r.w.to_f64()/iw.to_f64()).to_i32(),
+              y:r.y-std.f64.round(e.dy*r.h.to_f64()/ih.to_f64()).to_i32(),w:r.w,h:r.h}
+}
+
+priv fn estab_decimal(x:f64)->str {
+    let n=std.f64.round(std.f64.abs(x)*10.0).to_u64()
+    let sinal=if x<0.0 {"-"} else {"+"}
+    let inteiro=n/10
+    let dec=n%10
+    "$sinal$inteiro,$dec"
+}
+
+priv fn estab_pintar(dc:u64,e:Estab,area:RetVisor,r:RetVisor,iw:i32,ih:i32) needs {Win,BarraWin} {
+    if !e.aviso.is_empty() {barra_texto(dc,e.aviso,BARRA_AMBAR,area.x,area.y+6,area.w,22,1)}
+    if !e.ativo || iw<=0 || ih<=0 {return}
+    let x=r.x+std.f64.round((e.x+e.dx)*r.w.to_f64()/iw.to_f64()).to_i32()
+    let y=r.y+std.f64.round((e.y+e.dy)*r.h.to_f64()/ih.to_f64()).to_i32()
+    let cor=if e.perdido {BARRA_AMBAR} else {BARRA_FORTE}
+    let p=Win.pena(0,1,cor)
+    if p!=0 {
+        let antigo=Win.escolher(dc,p)
+        let fundo=Win.escolher(dc,BarraWin.objeto_padrao(5))
+        let contorno:Vec<i32>=[x-7,y,x-5,y-5,x,y-7,x+5,y-5,x+7,y,x+5,y+5,x,y+7,x-5,y+5]
+        BarraWin.poligono(dc,contorno,8)
+        Win.escolher(dc,fundo)
+        Win.escolher(dc,antigo)
+        Win.apagar(p)
+    }
+    barra_ret(dc,cor,x-14,y,6,1)
+    barra_ret(dc,cor,x+9,y,6,1)
+    barra_ret(dc,cor,x,y-14,1,6)
+    barra_ret(dc,cor,x,y+9,1,6)
+    let dx=estab_decimal(e.dx)
+    let dy=estab_decimal(-e.dy)
+    let rotulo=if e.perdido {"perdido: o ponto sumiu ou mudou demais"} else {"estab  dx $dx  dy $dy"}
+    visor_placa(dc,rotulo,cor,x+18,y+10,false)
+}
+
+priv fn estab_amostra(dx:f64,dy:f64)->Vec<u8> {
+    let pix:Vec<u8>=[]
+    for j in 0..240 {
+        let y=j.to_f64()-dy
+        for i in 0..320 {
+            let x=i.to_f64()-dx
+            let t=0.5+0.2*std.f64.sin(x*0.21)*std.f64.cos(y*0.17)+0.15*std.f64.sin((x+y)*0.093)+0.1*std.f64.cos(x*0.05-y*0.11)
+            let v=std.f64.round(t*255.0).to_u8()
+            pix.push(v);pix.push(v);pix.push(v);pix.push(255)
+        }
+    }
+    move pix
+}
+
+test "H segue translação subpixel, salto e reversão ao quadro de origem" {
+    let a=estab_amostra(0.0,0.0)
+    let e=estab_novo(a,320,240,0,160.0,120.0)
+    assert e.ativo
+    let dx:[f64;3]=[3.4,9.7,-20.25]
+    let dy:[f64;3]=[-2.0,1.3,14.5]
+    for i in 0..3 {
+        let b=estab_amostra(dx[i],dy[i])
+        provide {VideoWin} {estab_seguir(mut e,b,320,240,i+1)}
+        assert !e.perdido
+        let x=e.dx-dx[i]
+        let y=e.dy-dy[i]
+        assert x*x+y*y<0.0625
+    }
+    let r=estab_ret(e,RetVisor {x:0,y:0,w:640,h:480},320,240)
+    assert std.num.max(r.x-41,41-r.x)<=1 && std.num.max(r.y+29,-29-r.y)<=1
+    provide {VideoWin} {estab_seguir(mut e,a,320,240,0)}
+    assert e.dx==0.0 && e.dy==0.0
+}
+
+test "H rejeita textura chapada, perde o ponto e recupera ao voltar" {
+    let flat:Vec<u8>=Vec.filled(320*240*4,128)
+    assert !estab_novo(flat,320,240,0,160.0,120.0).ativo
+    let tex=estab_amostra(0.0,0.0)
+    let e=estab_novo(tex,320,240,0,160.0,120.0)
+    provide {VideoWin} {estab_seguir(mut e,flat,320,240,1)}
+    assert e.perdido
+    provide {VideoWin} {estab_seguir(mut e,tex,320,240,0)}
+    assert !e.perdido && e.dx==0.0 && e.dy==0.0
+}
+
+test "H alterna sob o cursor e restaura a geometria ao desligar" {
+    let a=estab_amostra(0.0,0.0)
+    let b=estab_amostra(8.0,-4.0)
+    let e=Estab {}
+    let r=RetVisor {x:5,y:6,w:640,h:480}
+    estab_tecla(mut e,a,320,240,0,r,1,1)
+    assert !e.ativo
+    estab_tecla(mut e,a,320,240,0,r,325,246)
+    assert e.ativo && e.x==160.0 && e.y==120.0
+    provide {VideoWin} {estab_seguir(mut e,b,320,240,1)}
+    let deslocado=estab_ret(e,r,320,240)
+    assert deslocado.x==-11 && deslocado.y==14
+    estab_tecla(mut e,b,320,240,1,deslocado,325,246)
+    assert !e.ativo
+    let volta=estab_ret(e,r,320,240)
+    assert volta.x==r.x && volta.y==r.y
+}

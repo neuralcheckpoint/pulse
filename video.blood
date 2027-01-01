@@ -1,0 +1,832 @@
+namespace motor
+
+@derive(Copy)
+pub struct VideoInfo {
+    pub w: i32
+    pub h: i32
+    pub total: u64
+    pub planar709:bool=false
+    pub usar709: bool = false
+    pub exato: bool = false
+    pub imagem: bool = false
+    pub curva: u64 = 0
+    pub bt2020: bool = false
+    pub hw_codec: u64 = 0
+    pub fps: f64
+    pub base_pts:f64=0.0
+    pub volta_cfr_zero:bool=false
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VideoSecurity {
+    size: u32 = 24
+    descriptor: u64 = 0
+    inherit: i32 = 1
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VideoHandleOut { value: u64 = 0 }
+
+@repr(C)
+@derive(Copy)
+priv struct VideoReadOut { bytes: u32 = 0 }
+
+@repr(C)
+@derive(Copy)
+priv struct VideoProcessOut {
+    process: u64 = 0
+    thread: u64 = 0
+    pid: u32 = 0
+    tid: u32 = 0
+}
+
+@repr(C)
+priv struct VideoStartup {
+    size: u32 = 104
+    reserved: u64 = 0
+    desktop: u64 = 0
+    title: u64 = 0
+    x: u32 = 0
+    y: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    char_w: u32 = 0
+    char_h: u32 = 0
+    fill: u32 = 0
+    flags: u32 = 256
+    show: u16 = 0
+    reserved_bytes: u16 = 0
+    reserved_ptr: u64 = 0
+    input: u64
+    output: u64
+    error: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VideoJobContagem {
+    tempo_usuario:u64=0
+    tempo_kernel:u64=0
+    tempo_usuario_periodo:u64=0
+    tempo_kernel_periodo:u64=0
+    falhas_pagina:u32=0
+    processos:u32=0
+    ativos:u32=0
+    terminados:u32=0
+}
+
+extern service VideoWin {
+    fn custos_h(@ptr area:[f64],@ptr modelo:[f64],energia:f64,@ptr mut mapa:[f64]) = "pulse_costs_h"
+    fn planar(handle:u64,w:i32,h:i32)->i32 = "pulse_prefetch_planar"
+    fn leitura_planar(handle:u64,@ptr mut dados:[u8],bytes:u64)->i32 = "pulse_prefetch_try"
+    fn prefetch_read(handle:u64,@ptr mut dados:[u8],bytes:u64,descartar:i32)->i32 = "pulse_prefetch_read"
+    fn prefetch_close(handle:u64) = "pulse_prefetch_close"
+    fn criar_job(seguranca:u64,nome:u64)->u64 = "CreateJobObjectW"
+    fn limitar_job(job:u64,classe:u32,@ptr mut limites:[u64],tamanho:u32)->i32 = "SetInformationJobObject"
+    fn atribuir_job(job:u64,processo:u64)->i32 = "AssignProcessToJobObject"
+    fn retomar(thread:u64)->u32 = "ResumeThread"
+    fn terminar_job(job:u64,codigo:u32)->i32 = "TerminateJobObject"
+    fn contar_job(job:u64,classe:u32,mut contagem:VideoJobContagem,tamanho:u32,retorno:u64)->i32 = "QueryInformationJobObject"
+    fn peek(handle: u64, buffer: u64, size: u32, read: u64, mut disponibilidade: VideoReadOut, restante: u64) -> i32 = "PeekNamedPipe"
+    fn pausar(millis: u32) = "Sleep"
+    fn relogio() -> u64 = "GetTickCount64"
+    fn module_path(module: u64, @ptr mut path: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn env_local(@ptr name: [u16], @ptr mut path: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
+    fn file_attributes(@ptr name: [u16]) -> u32 = "GetFileAttributesW"
+    fn pipe(mut reader: VideoHandleOut, mut writer: VideoHandleOut, security: VideoSecurity, size: u32) -> i32 = "CreatePipe"
+    fn handle_flags(handle: u64, mask: u32, values: u32) -> i32 = "SetHandleInformation"
+    fn open(@ptr name: [u16], access: u32, share: u32, security: VideoSecurity, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn spawn(app: u64, @ptr mut command: [u16], pa: u64, ta: u64, inherit: i32, flags: u32, env: u64, cwd: u64, startup: VideoStartup, mut child: VideoProcessOut) -> i32 = "CreateProcessW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn read(handle: u64, @ptr mut dst: [u8], len: u32, mut result: VideoReadOut, overlapped: u64) -> i32 = "ReadFile"
+    fn escrever(handle: u64, @ptr dados: [u8], len: u32, mut result: VideoReadOut, overlapped: u64) -> i32 = "WriteFile"
+    fn terminate(handle: u64, code: u32) -> i32 = "TerminateProcess"
+    fn wait(handle: u64, millis: u32) -> u32 = "WaitForSingleObject"
+    fn status(handle: u64, mut result: VideoReadOut) -> i32 = "GetExitCodeProcess"
+}
+
+priv fn video_ferramenta(caminho: str) -> bool needs { VideoWin } {
+    let flags = VideoWin.file_attributes(std.sys.utf8_to_utf16_nul(caminho))
+    flags != std.u32.MAX && (flags & 16) == 0
+}
+
+priv fn video_programa(programa: str) -> str needs { VideoWin } {
+    if programa!="ffmpeg.exe" && programa!="ffprobe.exe" && programa!="ffplay.exe" {return programa.clone()}
+    let exe = mcp_exe()
+    let pasta = std.path.parent_in(.Windows,exe) ?? ""
+    if !pasta.is_empty() {
+        let junto = std.path.join_in(.Windows,std.path.join_in(.Windows,pasta,"ffmpeg"),programa)
+        if video_ferramenta(junto) {return junto}
+    }
+    let wide: Vec<u16> = Vec.filled(32768,0)
+    let n = VideoWin.env_local(std.sys.utf8_to_utf16_nul("LOCALAPPDATA"),mut wide,32768).to_u64()
+    if n == 0 || n >= wide.len() {return programa.clone()}
+    let local = std.sys.utf16_slice_to_utf8(wide.view_of()[0..n]) ?? ""
+    if local.len() < 3 || local.byte(1) != ':' || (local.byte(2) != 92 && local.byte(2) != 47) {
+        return programa.clone()
+    }
+    let pulso = std.path.join_in(.Windows,local,"Pulse")
+    let baixado = std.path.join_in(.Windows,std.path.join_in(.Windows,pulso,"ffmpeg"),programa)
+    if video_ferramenta(baixado) {return baixado}
+    programa.clone()
+}
+
+priv fn video_spawn(program: str, args: Vec<str>) -> u64 needs { VideoWin } {
+    video_spawn_com_job(program,args,0)
+}
+
+priv fn video_job_criar() -> u64 needs { VideoWin } {
+    let job=VideoWin.criar_job(0,0)
+    if job==0 {return 0}
+    // Windows x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes.
+    // LimitFlags is at offset 16. KILL_ON_JOB_CLOSE covers abrupt player exit.
+    let limites:Vec<u64>=Vec.filled(18,0)
+    limites[2]=8192
+    if VideoWin.limitar_job(job,9,mut limites,144)!=0 {return job}
+    let _=VideoWin.close(job)
+    0
+}
+
+priv fn video_job_fechar(job:u64) -> bool needs { VideoWin } {
+    if job==0 {return true}
+    defer {let _=VideoWin.close(job)}
+    let _=VideoWin.terminar_job(job,1)
+    let prazo=VideoWin.relogio()+1000
+    let contagem=VideoJobContagem {}
+    // Wait for descendants to release their files before deleting the temporary output.
+    while VideoWin.contar_job(job,1,mut contagem,48,0)!=0 {
+        if contagem.ativos==0 {return true}
+        if VideoWin.relogio()>=prazo {break}
+        VideoWin.pausar(5)
+    }
+    false
+}
+
+priv fn video_spawn_com_job(program:str,args:Vec<str>,job:u64) -> u64 needs {VideoWin} {
+    video_spawn_pipe(program,args,job,65536)
+}
+
+priv fn video_spawn_pipe(program:str,args:Vec<str>,job:u64,capacidade:u32) -> u64 needs {VideoWin} {
+    video_processo(program,args,job,capacidade,0)
+}
+
+priv fn video_spawn_com_entrada(program:str,args:Vec<str>,job:u64,entrada:u64) -> u64 needs {VideoWin} {
+    video_processo(program,args,job,if job==0 {8388608} else {65536},entrada)
+}
+
+priv fn video_processo(program:str,args:Vec<str>,job:u64,capacidade:u32,entrada:u64) -> u64 needs {VideoWin} {
+    let command = std.sys.win_build_command_line(video_programa(program), args)
+    let wide = std.sys.utf8_to_utf16_nul(command)
+    let null_name = std.sys.utf8_to_utf16_nul("NUL")
+    let security = VideoSecurity {}
+    let reader = VideoHandleOut {}
+    let writer = VideoHandleOut {}
+    if VideoWin.pipe(mut reader, mut writer, security, capacidade) == 0 { return 0 }
+    defer { let _ = VideoWin.close(writer.value) }
+    if VideoWin.handle_flags(reader.value, 1, 0) == 0 {
+        let _ = VideoWin.close(reader.value)
+        return 0
+    }
+    let sink = VideoWin.open(null_name, 3221225472, 3, security, 3, 0, 0)
+    if sink == std.u64.MAX {
+        let _ = VideoWin.close(reader.value)
+        return 0
+    }
+    defer { let _ = VideoWin.close(sink) }
+    let startup = VideoStartup { input: if entrada==0 {sink} else {entrada}, output: writer.value, error: sink }
+    let child = VideoProcessOut {}
+    let flags:u32=if job==0 {134217728} else {134217732}
+    if VideoWin.spawn(0, mut wide.items.slice_mut(0, wide.len()), 0, 0, 1, flags, 0, 0, startup, mut child) == 0 {
+        let _ = VideoWin.close(reader.value)
+        return 0
+    }
+    defer {let _=VideoWin.close(child.thread)}
+    // Windows kernel handles are 32-bit values even in a 64-bit process.
+    let cabe=child.process<=4294967295 && reader.value<=4294967295
+    // Attach before the worker can start FFmpeg.
+    if !cabe || (job!=0 && (VideoWin.atribuir_job(job,child.process)==0 || VideoWin.retomar(child.thread)==std.u32.MAX)) {
+        let _ = VideoWin.terminate(child.process, 1)
+        let _ = VideoWin.close(child.process)
+        let _ = VideoWin.close(reader.value)
+        return 0
+    }
+    (child.process << 32) | reader.value
+}
+
+priv fn video_read(handle: u64, mut pixels: [u8]) -> u64 needs { VideoWin } {
+    let result = VideoReadOut {}
+    let len = if pixels.len > 2147483647 { 2147483647 } else { pixels.len }
+    if VideoWin.read(handle & 4294967295, mut pixels, len.to_u32(), mut result, 0) == 0 { return 0 }
+    result.bytes.to_u64()
+}
+
+priv fn video_stop(handle: u64) needs { VideoWin } {
+    VideoWin.prefetch_close(handle)
+    let process = handle >> 32
+    let _ = VideoWin.close(handle & 4294967295)
+    if VideoWin.wait(process, 0) != 0 {
+        let _ = VideoWin.terminate(process, 1)
+        let _ = VideoWin.wait(process, 1000)
+    }
+    let _ = VideoWin.close(process)
+}
+
+priv fn video_probe(path: str, count: bool) -> str needs { VideoWin } {
+    let args: Vec<str> = ["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,avg_frame_rate,time_base,start_pts,duration,nb_frames,nb_read_packets:format=duration,format_name",
+        "-of", "default"]
+    if video_is_exr(path) {
+        args.push("-f")
+        args.push("exr_pipe")
+    }
+    if count { args.push("-count_packets") }
+    args.push("-i")
+    args.push(path.clone())
+    let handle = video_spawn("ffprobe.exe", args)
+    if handle == 0 { return "" }
+    defer video_stop(handle)
+    let data: Vec<u8> = Vec.filled(4096, 0)
+    let used: u64 = 0
+    while used < data.len() {
+        let n = video_read(handle, mut data.items.slice_mut(used, 4096))
+        if n == 0 { break }
+        used += n
+    }
+    if used == data.len() || VideoWin.wait(handle >> 32, 1000) != 0 { return "" }
+    let result = VideoReadOut {}
+    if VideoWin.status(handle >> 32, mut result) == 0 || result.bytes != 0 { return "" }
+    std.text.from_utf8_slice(data.view_of()[0..used]) ?? ""
+}
+
+priv fn video_rate(s: str) -> f64 {
+    let parts = s.split("/")
+    if parts.len() != 2 { return 0.0 }
+    let num = std.num.parse_f64(parts[0]) ?? 0.0
+    let den = std.num.parse_f64(parts[1]) ?? 0.0
+    if num <= 0.0 || den <= 0.0 { return 0.0 }
+    num / den
+}
+
+priv struct VideoMetadata {
+    info: VideoInfo
+    counted: bool = false
+    timed_seek: bool = false
+    codec: str = ""
+    bits: u64 = 8
+}
+
+priv fn video_empty() -> VideoInfo {
+    VideoInfo { w: 0, h: 0, total: 0, fps: 0.0 }
+}
+
+priv fn video_bits(pix_fmt:str)->u64 {
+    let fim=if pix_fmt.ends_with("le") || pix_fmt.ends_with("be") {pix_fmt.len()-2} else {pix_fmt.len()}
+    let formato=pix_fmt[0..fim]
+    let inicio=fim_numerico(formato,fim)
+    let bits=std.num.parse_u64(formato[inicio..fim]) ?? return 8
+    if bits==0 {return 8}
+    if formato.starts_with("rgb") || formato.starts_with("bgr") {
+        return bits/(if formato.contains("a") {4} else {3})
+    }
+    if bits>=9 && bits<=16 {bits} else {8}
+}
+
+priv fn video_metadata(text: str, exr: bool) -> VideoMetadata {
+    let w: i32 = 0
+    let h: i32 = 0
+    let base_pts=0.0
+    let nominal: f64 = 0.0
+    let average: f64 = 0.0
+    let duration: f64 = 0.0
+    let stream_duration: f64 = 0.0
+    let start_pts:Option<i64>=.None
+    let mov=false
+    let in_stream = false
+    let yuv = false
+    let marcada = false
+    let limitado=false
+    let matriz709=false
+    let plano420=false
+    let curva:u64 = 0
+    let bt2020 = false
+    let hw_codec:u64 = 0
+    let codec=""
+    let bits=8u64
+    let imagem = exr
+    let frames: u64 = 0
+    let packets: u64 = 0
+    for line in text.lines() {
+        let field = line.trim()
+        if field == "[STREAM]" { in_stream = true }
+        if field == "[/STREAM]" { in_stream = false }
+        let pair = field.split("=")
+        if pair.len() != 2 { continue }
+        let value = pair[1]
+        match pair[0] {
+            "codec_name" => { hw_codec=video_codec_hw(value);codec=value.clone() }
+            "color_range" => {limitado=value=="tv"}
+            "pix_fmt" => { plano420=value=="yuv420p";yuv = value.starts_with("yuv") || value.starts_with("nv12");bits=video_bits(value) }
+            "color_space" => { matriz709=value=="bt709";marcada = value != "unknown" && value != "unspecified" && value != "N/A" }
+            "color_transfer" => { curva = curva_video(value) }
+            "color_primaries" => { bt2020 = value == "bt2020" }
+            "width" => { w = std.num.parse_i32(value) ?? 0 }
+            "height" => { h = std.num.parse_i32(value) ?? 0 }
+            "format_name" => {
+                imagem = value == "image2" || value == "image2pipe" || value.ends_with("_pipe")
+                mov=value.starts_with("mov,mp4,")
+            }
+            "start_pts" => {if in_stream {start_pts=(try std.num.parse_i64(value)).ok()}}
+            "time_base" => {base_pts=video_rate(value)}
+            "r_frame_rate" => { nominal = video_rate(value) }
+            "avg_frame_rate" => { average = video_rate(value) }
+            "duration" => {
+                let seconds = std.num.parse_f64(value) ?? 0.0
+                if in_stream { stream_duration = seconds }
+                if duration <= 0.0 { duration = seconds }
+            }
+            "nb_frames" => { frames = std.num.parse_u64(value) ?? 0 }
+            "nb_read_packets" => { packets = std.num.parse_u64(value) ?? 0 }
+            _ => {}
+        }
+    }
+    if w <= 0 || h <= 0 { return VideoMetadata { info: video_empty() } }
+    if exr { return VideoMetadata { info: VideoInfo { w: w, h: h, total: 1, fps: 25.0, imagem: true }, counted: true } }
+    let fps = if average > 0.0 { average } else { nominal }
+    if !std.f64.is_finite(fps) || fps <= 0.0 { return VideoMetadata { info: video_empty() } }
+    let estimate = std.f64.round(duration * fps)
+    let total = if frames > 0 { frames } else if packets > 0 { packets }
+        else if estimate >= 1.0 && estimate < 18446744073709551616.0 { estimate.to_u64() } else { 0 }
+    let timed_seek = frames > 0 && nominal > 0.0 && stream_duration > 0.0 &&
+        std.f64.abs(nominal - average) < 0.00001 &&
+        std.f64.abs(stream_duration * nominal - frames.to_f64()) < 0.51
+    VideoMetadata {
+        info: VideoInfo { w: w, h: h, total: total, fps: fps, usar709: yuv && !marcada && h >= 720,
+            planar709:plano420 && limitado && matriz709 && !imagem && !bt2020 && curva==0 &&
+                hw_codec==2 && w>=3840 && h>=2160 && w%32==0 && h%2==0 && w.to_u64()*h.to_u64()<=16777216,
+            exato: timed_seek, imagem: imagem, curva: curva, bt2020: bt2020, hw_codec: hw_codec, base_pts:base_pts,
+            volta_cfr_zero:timed_seek && mov && start_pts==.Some(0) && bits==8 && curva==0 && !bt2020 },
+        counted: frames > 0 || packets > 0,
+        timed_seek: timed_seek,
+        codec: move codec,
+        bits,
+    }
+}
+
+priv fn video_is_exr(path: str) -> bool {
+    std.text.ascii_lower_str(path).ends_with(".exr")
+}
+
+priv fn sondar_metadata(path: str) -> VideoMetadata needs { VideoWin } {
+    if path.is_empty() || path.contains("\0") { return VideoMetadata {info:video_empty()} }
+    let exr = video_is_exr(path)
+    let meta = video_metadata(video_probe(path, false), exr)
+    if meta.info.w > 0 && !meta.counted {
+        let counted = video_metadata(video_probe(path, true), exr)
+        if counted.counted { return move counted }
+    }
+    move meta
+}
+
+pub fn sondar(path: str) -> VideoInfo needs { VideoWin } {
+    sondar_metadata(path).info
+}
+
+priv fn video_decoder_args(uhd:bool=false,prores:bool=false) -> Vec<str> {
+    ["-v", "error", "-nostdin", "-filter_threads", if uhd && prores {"6"} else if uhd {"3"} else {"1"},
+        "-protocol_whitelist", "file", "-noautorotate", "-threads", if uhd && prores {"10"} else if uhd {"6"} else {"2"}]
+}
+
+priv fn video_rgb_output(mut args: Vec<str>, formato:str) {
+    args.push("-fps_mode")
+    args.push("passthrough")
+    args.push("-threads")
+    args.push("1")
+    args.push("-pix_fmt")
+    args.push(formato.clone())
+    args.push("-f")
+    args.push("rawvideo")
+    args.push("pipe:1")
+}
+
+priv fn video_bgra_output(mut args:Vec<str>) {
+    video_rgb_output(mut args,"bgra")
+}
+
+priv fn video_codec_hw(nome:str)->u64 {
+    match std.text.ascii_lower_str(nome) {
+        "hevc" | "h265" | "vp9" | "av1" => 2,
+        "h264" | "mpeg2video" | "vc1" => 1,
+        "prores" => 3,
+        _ => 0,
+    }
+}
+
+priv fn video_gpu(meta:VideoInfo,modo:str)->bool {
+    if meta.imagem || meta.w<=0 || meta.h<=0 || meta.hw_codec==0 || meta.hw_codec==3 {return false}
+    modo=="gpu" || (modo=="auto" && meta.hw_codec==2 && meta.w.to_u64()*meta.h.to_u64()>=8294400)
+}
+
+priv fn video_proxy_tamanho(meta:VideoInfo,pedido:bool)->(i32,i32) {
+    if pedido && !meta.imagem && meta.curva==0 && meta.w>=640 && meta.h>=360 {
+        (meta.w/2,meta.h/2)
+    } else {(0,0)}
+}
+
+priv fn video_proxy_pedido(s:Estado)->bool {s.proxy || (s.leve && s.tocando)}
+
+priv fn video_args_quadro(path: str, quadro: u64, fps: f64, meta:VideoInfo, formato:str) -> Vec<str> {
+    video_args_reproducao(path,quadro,fps,meta,formato,false,0,0)
+}
+
+priv fn video_args_reproducao(path:str,quadro:u64,fps:f64,meta:VideoInfo,formato:str,gpu:bool,pw:i32,ph:i32)->Vec<str> {
+    video_args_indice(path,quadro,fps,meta,formato,gpu,pw,ph,.None)
+}
+
+priv fn video_args_indice(path:str,quadro:u64,fps:f64,meta:VideoInfo,formato:str,gpu:bool,pw:i32,ph:i32,pts:Option<i64>)->Vec<str> {
+    if path.is_empty() || path.contains("\0") { return [] }
+    let args = video_decoder_args(!meta.imagem && meta.hw_codec!=0 && meta.w>=3840 && meta.h>=2160,meta.hw_codec==3)
+    let exr = video_is_exr(path)
+    if gpu && !exr {
+        args.push("-hwaccel")
+        args.push("d3d11va")
+    }
+    let ordinal = false
+    if exr {
+        if quadro != 0 { return [] }
+        args.push("-f")
+        args.push("exr_pipe")
+    } else if pts is .Some(tick) {
+        args.push("-copyts")
+        let anterior=tick.to_f64()*meta.base_pts-0.5
+        if anterior>0.0 {
+            args.push("-seek_timestamp")
+            args.push("1")
+            args.push("-ss")
+            args.push("$anterior")
+        }
+    } else if quadro > 0 {
+        if fps <= 0.0 || !std.f64.is_finite(fps) { return [] }
+        if meta.exato {
+            // Half a frame can round down to the previous PTS in a one-tick time base.
+            let seconds = (quadro.to_f64() - 0.25) / fps
+            args.push("-ss")
+            args.push("$seconds")
+        } else {
+            ordinal = true
+        }
+    }
+    args.push("-i")
+    args.push(path.clone())
+    args.push("-map")
+    args.push("0:v:0")
+    if exr {
+        args.push("-frames:v")
+        args.push("1")
+    }
+    let reduzido=pw>0 && ph>0
+    let filtro=if pts is .Some(tick) {
+        // Start only on this exact PTS, so a seek landing after it fails closed.
+        "select='if(eq(pts,$tick),1,not(isnan(prev_selected_pts)))'"
+    } else if ordinal {"trim=start_frame=$quadro"} else {""}
+    if reduzido || meta.usar709 {
+        let escala=if reduzido {
+            let matriz=if meta.usar709 {":in_color_matrix=bt709"} else {""}
+            "scale=$pw:$ph:flags=fast_bilinear$matriz"
+        } else {"scale=in_color_matrix=bt709"}
+        filtro=if filtro.is_empty() {escala.clone()} else {"$filtro,$escala"}
+    }
+    if !filtro.is_empty() {
+        args.push("-vf")
+        args.push(filtro.clone())
+    }
+    video_rgb_output(mut args,formato)
+    move args
+}
+
+pub fn iniciar_video(path: str, quadro: u64, fps: f64, meta:VideoInfo) -> u64 needs { VideoWin } {
+    let args = video_args_quadro(path,quadro,fps,meta,"bgra")
+    if args.is_empty() {return 0}
+    video_spawn("ffmpeg.exe", args)
+}
+
+// Register the reader before it owns the stream. On allocation failure
+// reopen as BGRA so a planar pipe never reaches the byte-oriented reader.
+priv fn video_planar(path:str,q:u64,fps:f64,meta:VideoInfo,gpu:bool,pts:Option<i64>)->u64 needs {VideoWin} {
+    let args=video_args_indice(path,q,fps,meta,"yuv420p",gpu,0,0,pts)
+    if args.is_empty() {return 0}
+    let processo=video_spawn_pipe("ffmpeg.exe",args,0,16777216)
+    if processo!=0 && VideoWin.planar(processo,meta.w,meta.h)==1 {return processo}
+    fechar_video(processo)
+    0
+}
+
+priv fn iniciar_video_reproducao(path:str,quadro:u64,fps:f64,meta:VideoInfo,gpu:bool,pw:i32,ph:i32,compacto:bool=true)->u64 needs {VideoWin} {
+    if compacto && meta.planar709 && pw==0 && ph==0 {
+        let processo=video_planar(path,quadro,fps,meta,gpu,.None)
+        if processo!=0 {return processo}
+    }
+    let args=video_args_reproducao(path,quadro,fps,meta,"bgra",gpu,pw,ph)
+    if args.is_empty() {return 0}
+    video_spawn_pipe("ffmpeg.exe",args,0,if meta.w>=3840 && pw==0 && meta.hw_codec!=3 {33554432} else {1048576})
+}
+
+priv fn video_quadro_full(path:str,quadro:u64,fps:f64,meta:VideoInfo)->Vec<u8> needs {VideoWin} {
+    let stream=iniciar_video(path,quadro,fps,meta)
+    if stream==0 {return []}
+    defer fechar_video(stream)
+    let pixels:Vec<u8>=Vec.filled(meta.w.to_u64()*meta.h.to_u64()*4,0)
+    if !ler_video(stream,mut pixels) {return []}
+    move pixels
+}
+
+// The caller supplies exactly one w × h × 4 frame buffer.
+pub fn ler_video(handle: u64, mut pixels: [u8]) -> bool needs { VideoWin } {
+    if handle == 0 || pixels.len == 0 { return false }
+    let offset: u64 = 0
+    let size = pixels.len
+    while offset < size {
+        let n = video_read(handle, mut pixels[offset..size])
+        if n == 0 { return false }
+        offset += n
+    }
+    true
+}
+
+pub fn fechar_video(handle: u64) needs { VideoWin } {
+    if handle != 0 { video_stop(handle) }
+}
+
+priv fn video_pipe_bytes(handle:u64)->u64 needs {VideoWin} {
+    let estado=VideoReadOut {}
+    if VideoWin.peek(handle & 4294967295,0,0,0,mut estado,0)==0 {return 0}
+    estado.bytes.to_u64()
+}
+
+priv fn video_pipe_disponivel(handle: u64, mut buffer: [u8]) -> u64 needs { VideoWin } {
+    let n=std.num.min(video_pipe_bytes(handle),buffer.len)
+    if n==0 {return 0}
+    video_read(handle,mut buffer[0..n])
+}
+
+priv fn video_saida(handle: u64) -> Option<bool> needs { VideoWin } {
+    let processo = handle >> 32
+    let espera = VideoWin.wait(processo, 0)
+    if espera == 258 { return .None }
+    let estado = VideoReadOut {}
+    .Some(espera == 0 && VideoWin.status(processo, mut estado) != 0 && estado.bytes == 0)
+}
+
+// A failed hardware read can contain part of a frame. Reopen at the same ordinal
+// and overwrite the entire destination before reporting success.
+// Once a stream starts prefetching, the worker owns all subsequent reads.
+priv fn video_consumir(stream:u64,mut pixels:[u8],adiantar:bool,descartar:bool,prores:bool=false)->bool needs {VideoWin} {
+    if stream==0 {return false}
+    if pixels.len>=8388608 {
+        let modo:i32=if descartar {1} else if adiantar && prores {3} else if adiantar {0} else {2}
+        let lido=VideoWin.prefetch_read(stream,mut pixels,pixels.len,modo)
+        if lido!=-1 {return lido==1}
+    }
+    ler_video(stream,mut pixels)
+}
+
+priv fn video_ler_reproducao(stream:u64,adiantar:bool,gpu:bool,path:str,q:u64,fps:f64,meta:VideoInfo,pw:i32,ph:i32,mut pixels:[u8])->(bool,u64,bool) needs {VideoWin} {
+    if video_consumir(stream,mut pixels,adiantar,false,meta.hw_codec==3) {return (true,stream,false)}
+    if !gpu {return (false,stream,false)}
+    fechar_video(stream)
+    let cpu=iniciar_video_reproducao(path,q,fps,meta,false,pw,ph,false)
+    (ler_video(cpu,mut pixels),cpu,true)
+}
+
+
+@derive(Copy)
+priv enum VideoLeitura {
+    Espera
+    Pronto
+    Falhou
+}
+
+// Only one frame is in flight. A partial frame must never reach the renderer.
+priv struct VideoParcial {
+    quadro:u64=std.u64.MAX
+    usados:u64=0
+    inicio:u64=0
+    dados:Vec<u8>=[]
+}
+
+priv fn video_parcial_limpar(mut p:VideoParcial) {
+    p.quadro=std.u64.MAX
+    p.usados=0
+}
+
+priv fn video_parcial_ler(mut p:VideoParcial,stream:u64,q:u64,mut pixels:Vec<u8>) -> VideoLeitura needs {VideoWin} {
+    if stream==0 || pixels.is_empty() {return .Falhou}
+    if p.quadro!=q {
+        p.quadro=q
+        p.usados=0
+        p.inicio=VideoWin.relogio()
+    }
+    if pixels.len()>=8388608 {
+        let capacidade=pixels.len()
+        let leitura=VideoWin.leitura_planar(stream,mut pixels,capacidade)
+        if leitura==1 {video_parcial_limpar(mut p);return .Pronto}
+        if leitura==0 {return .Falhou}
+        if leitura==2 {return .Espera}
+    }
+    if p.dados.len()!=pixels.len() {p.dados=Vec.filled(pixels.len(),0)}
+    let inicio=VideoWin.relogio()
+    while p.usados<p.dados.len() {
+        let n=video_pipe_disponivel(stream,mut p.dados.items.slice_mut(p.usados,p.dados.len()))
+        if n==0 {
+            if video_saida(stream).is_none() {return .Espera}
+            // The last write may have landed between PeekNamedPipe and process exit.
+            n=video_pipe_disponivel(stream,mut p.dados.items.slice_mut(p.usados,p.dados.len()))
+            if n==0 {return .Falhou}
+        }
+        p.usados+=n
+        if p.usados<p.dados.len() && VideoWin.relogio()-inicio>=3 {return .Espera}
+    }
+    pixels=std.mem.take(mut p.dados)
+    video_parcial_limpar(mut p)
+    .Pronto
+}
+
+priv struct VideoIndice {
+    handle:u64=0
+    iniciado:bool=false
+    pontos:Vec<i64>=[]
+    linha:str=""
+}
+
+priv fn video_indice_iniciar(mut indice:VideoIndice,path:str,meta:VideoInfo,q:u64) needs {VideoWin} {
+    if indice.iniciado || q<120 || meta.exato || meta.imagem ||
+       !std.f64.is_finite(meta.base_pts) || meta.base_pts<=0.0 {return}
+    indice.iniciado=true
+    let args:Vec<str>=["-v","error","-threads","1","-protocol_whitelist","file",
+        "-select_streams","v:0","-show_entries","frame=best_effort_timestamp",
+        "-of","compact=p=1:nk=0","-i",path.clone()]
+    indice.handle=video_spawn("ffprobe.exe",args)
+}
+
+priv fn video_indice_falhar(mut indice:VideoIndice) needs {VideoWin} {
+    fechar_video(indice.handle)
+    indice.handle=0
+    indice.pontos.clear()
+}
+
+priv fn video_indice_linha(mut pontos:Vec<i64>,linha:str)->bool {
+    let campos=linha.split("|")
+    if campos.len()<2 || campos[0]!="frame" || !campos[1].starts_with("best_effort_timestamp=") {return false}
+    let campo=campos[1]
+    let pts=std.num.parse_i64(campo[22..campo.len()]) ?? return false
+    if pts < -9007199254740991 || pts > 9007199254740991 {return false}
+    if !pontos.is_empty() && pontos[pontos.len()-1]>=pts {return false}
+    // Bound memory on very long or corrupt inputs.
+    if pontos.len()>=1000000 {return false}
+    pontos.push(pts)
+    true
+}
+
+priv fn video_indice_ler(mut indice:VideoIndice) needs {VideoWin} {
+    if indice.handle==0 {return}
+    let buffer:Vec<u8>=Vec.filled(16384,0)
+    let n=video_pipe_disponivel(indice.handle,mut buffer)
+    if n==0 {
+        let .Some(ok)=video_saida(indice.handle) else {return}
+        n=video_pipe_disponivel(indice.handle,mut buffer)
+        if n==0 {
+            if !ok || !indice.linha.is_empty() {video_indice_falhar(mut indice)}
+            else {
+                fechar_video(indice.handle)
+                indice.handle=0
+            }
+            return
+        }
+    }
+    let texto=std.text.from_utf8_slice(buffer.view_of()[0..n]) ?? ""
+    let registro="${indice.linha}$texto"
+    let fim=0u64
+    for linha in registro.split("
+") {
+        let depois=fim+linha.len()
+        if depois>=registro.len() {
+            indice.linha=linha.clone()
+            if indice.linha.len()>1024 {video_indice_falhar(mut indice)}
+            return
+        }
+        if !video_indice_linha(mut indice.pontos,linha.trim()) {
+            video_indice_falhar(mut indice)
+            return
+        }
+        fim=depois+1
+    }
+}
+
+priv fn iniciar_video_indice(path:str,q:u64,fps:f64,meta:VideoInfo,gpu:bool,pw:i32,ph:i32,pts:i64)->u64 needs {VideoWin} {
+    if meta.planar709 && pw==0 && ph==0 {
+        let processo=video_planar(path,q,fps,meta,gpu,.Some(pts))
+        if processo!=0 {return processo}
+    }
+    let args=video_args_indice(path,q,fps,meta,"bgra",gpu,pw,ph,.Some(pts))
+    if args.is_empty() {return 0}
+    video_spawn_pipe("ffmpeg.exe",args,0,if meta.w>=3840 && pw==0 && meta.hw_codec!=3 {33554432} else {1048576})
+}
+
+test "índice de vídeo preserva PTS em ordem de apresentação" {
+    let p:Vec<i64>=[]
+    assert video_indice_linha(mut p,"frame|best_effort_timestamp=-40|")
+    assert video_indice_linha(mut p,"frame|best_effort_timestamp=20")
+    assert video_indice_linha(mut p,"frame|best_effort_timestamp=113")
+    assert !video_indice_linha(mut p,"frame|best_effort_timestamp=113")
+    assert !video_indice_linha(mut p,"frame|best_effort_timestamp=33")
+    assert !video_indice_linha(mut p,"frame|best_effort_timestamp=N/A")
+    assert p.len()==3
+    assert p[0]==-40 && p[1]==20 && p[2]==113
+}
+
+@derive(Copy)
+priv struct VideoVolta {
+    stream:u64=0
+    tentou:bool=false
+    gpu:bool=false
+    w:i32=0
+    h:i32=0
+}
+
+// The pipe applies backpressure. Keep only one speculative decoder and only
+// for the final fraction of the actual transport loop.
+priv fn video_volta_janela(meta:VideoInfo,q:u64,prores:bool=false)->bool {
+    if q>=meta.total {return false}
+    if !(prores && meta.hw_codec==3 && meta.total>=48) && (!meta.volta_cfr_zero || meta.total<240) {return false}
+    let janela=std.f64.clamp(std.f64.ceil(meta.fps),6.0,60.0).to_u64()
+    meta.total-q<=janela
+}
+
+priv fn video_volta_fechar(mut volta:VideoVolta) needs {VideoWin} {
+    fechar_video(volta.stream)
+    volta=VideoVolta {}
+}
+
+priv fn video_volta_confere(volta:VideoVolta,gpu:bool,w:i32,h:i32)->bool {
+    volta.gpu==gpu && volta.w==w && volta.h==h
+}
+
+priv fn video_volta_preparar(mut volta:VideoVolta,path:str,meta:VideoInfo,gpu:bool,w:i32,h:i32) needs {VideoWin} {
+    if volta.tentou {return}
+    volta=VideoVolta {stream:iniciar_video_reproducao(path,0,meta.fps,meta,gpu,w,h,false),tentou:true,gpu,w,h}
+}
+
+priv fn video_volta_trocar(mut volta:VideoVolta,tamanho:u64)->u64 needs {VideoWin} {
+    if volta.stream==0 || video_pipe_bytes(volta.stream)<std.num.min(tamanho,262144) {return 0}
+    std.mem.replace(mut volta.stream,0)
+}
+
+test "volta antecipada exige MOV CFR SDR com contagem declarada e PTS inicial zero" {
+    let stream="
+width=3840
+height=2160
+codec_name=h264
+pix_fmt=yuv420p
+r_frame_rate=24/1
+avg_frame_rate=24/1
+duration=10
+"
+    let mov="
+[/STREAM]
+[FORMAT]
+format_name=mov,mp4,m4a,3gp,3g2,mj2
+[/FORMAT]
+"
+    let cfr=video_metadata("[STREAM]${stream}start_pts=0
+nb_frames=240$mov",false).info
+    assert cfr.volta_cfr_zero
+    assert !video_volta_janela(cfr,215)
+    assert video_volta_janela(cfr,216)
+    assert video_volta_janela(cfr,239)
+    assert !video_volta_janela(cfr,240)
+    let alta=cfr
+    alta.fps=120.0
+    assert !video_volta_janela(alta,179)
+    assert video_volta_janela(alta,180)
+    assert !video_metadata("[STREAM]${stream}start_pts=100
+nb_frames=240$mov",false).info.volta_cfr_zero
+    assert !video_metadata("[STREAM]${stream}start_pts=0
+nb_read_packets=240$mov",false).info.volta_cfr_zero
+    let vfr=stream.replace("avg_frame_rate=24/1","avg_frame_rate=23/1")
+    assert !video_metadata("[STREAM]${vfr}start_pts=0
+nb_frames=240$mov",false).info.volta_cfr_zero
+    let hdr=stream.replace("pix_fmt=yuv420p","pix_fmt=yuv420p10le")
+    assert !video_metadata("[STREAM]${hdr}start_pts=0
+nb_frames=240$mov",false).info.volta_cfr_zero
+}
+
+test "leitura planar exige HEVC 420 limitado SDR com matriz explícita e geometria compatível" {
+    let trecho="codec_name=hevc\npix_fmt=yuv420p\nwidth=3840\nheight=2160\nr_frame_rate=30/1\ncolor_space=bt709\n"
+    assert video_metadata("${trecho}color_range=tv",false).info.planar709
+    assert !video_metadata(trecho,false).info.planar709
+    assert !video_metadata("${trecho}color_range=pc",false).info.planar709
+    assert !video_metadata("${trecho}color_range=tv\ncolor_transfer=smpte2084",false).info.planar709
+    assert !video_metadata("${trecho}color_range=tv\npix_fmt=yuv420p10le",false).info.planar709
+    assert !video_metadata("${trecho}color_range=tv\nwidth=3850",false).info.planar709
+}

@@ -1,0 +1,121 @@
+namespace motor
+
+pub struct FaixasPlayer {
+    pub audio:u64=0,
+    pub audios:Vec<str>=[],
+    pub legendas:Vec<str>=[],
+    pub legenda:Option<u64>=.None,
+    pub job:LegendaJob=LegendaJob {},
+    externa:Vec<LegendaItem>=[],
+    tem_externa:bool=false,
+    embutida:Vec<LegendaItem>=[],
+    anterior:Option<u64>=.None,
+}
+
+priv fn faixas_rotulos(mut f:FaixasPlayer, texto:str) {
+    let doc=std.json.Value.parse(texto) ?? .Null
+    let .List {items}=json_campo(doc,"streams") else {return}
+    for pos in 0..items.len() {
+        let stream=items.get(pos)
+        let tipo=json_texto(stream,"codec_type")
+        if tipo!="audio" && tipo!="subtitle" {continue}
+        let tags=json_campo(stream,"tags")
+        let titulo=json_texto(tags,"title")
+        let idioma=json_texto(tags,"language")
+        let detalhe=if !titulo.is_empty() {titulo.clone()} else if !idioma.is_empty() && idioma!="und" {idioma.clone()} else {json_texto(stream,"codec_name")}
+        if tipo=="audio" {
+            let n=f.audios.len()+1
+            f.audios.push(if detalhe.is_empty() {"Áudio $n"} else {"Áudio $n ($detalhe)"})
+        } else {
+            let n=f.legendas.len()+1-(if f.tem_externa {1} else {0})
+            f.legendas.push(if detalhe.is_empty() {"Legenda $n"} else {"Legenda $n ($detalhe)"})
+        }
+    }
+}
+
+priv fn faixas_novo(fonte:str, caminho_externo:str) -> FaixasPlayer needs {VideoWin,std.sys.Fs} {
+    let f=FaixasPlayer {}
+    if !caminho_externo.is_empty() {
+        f.externa=legenda_ler(caminho_externo) ?? []
+        if !f.externa.is_empty() {
+            let nome=take_nome(caminho_externo)
+            f.tem_externa=true
+            f.legendas.push("Externa: $nome")
+        }
+    }
+    let probe=legenda_job()
+    let args:Vec<str>=["-v","error","-protocol_whitelist","file","-show_entries",
+        "stream=codec_type,codec_name:stream_tags=language,title","-of","json","-i",fonte.clone()]
+    if legenda_comando(mut probe,"ffprobe.exe",args) {
+        while probe.ativo {
+            if legenda_atualizar(mut probe) is .Some(texto) {faixas_rotulos(mut f,texto)}
+            else if probe.ativo {VideoWin.pausar(5)}
+        }
+    }
+    move f
+}
+
+pub fn faixas_audio_selecionar(mut f:FaixasPlayer, mut audio:u64, faixa:u64) -> bool needs {AudioWin32} {
+    if faixa>=f.audios.len() {return false}
+    if faixa==f.audio {return true}
+    if audio!=0 {parar_audio(audio);audio=0}
+    f.audio=faixa
+    true
+}
+
+pub fn faixas_legenda_selecionar(mut f:FaixasPlayer, arquivo:str, faixa:Option<u64>) -> bool needs {VideoWin} {
+    if faixa==f.legenda {return true}
+    let novo=legenda_job()
+    if faixa is .Some(i) {
+        if i>=f.legendas.len() {return false}
+        if !f.tem_externa || i!=0 {
+            let indice=if f.tem_externa {i-1} else {i}
+            if !legenda_embutida_iniciar(mut novo,arquivo,indice) {return false}
+        }
+        f.anterior=faixa
+    }
+    legenda_cancelar(mut f.job)
+    f.job=move novo
+    f.embutida.clear()
+    f.legenda=faixa
+    true
+}
+
+priv fn faixas_legenda_cli(mut f:FaixasPlayer, arquivo:str, faixa:u64) -> bool needs {VideoWin} {
+    if faixa>=f.legendas.len() {return false}
+    let indice=if f.tem_externa {faixa+1} else {faixa}
+    faixas_legenda_selecionar(mut f,arquivo,.Some(indice))
+}
+
+priv fn faixas_legenda_alternar(mut f:FaixasPlayer, arquivo:str) -> bool needs {VideoWin} {
+    if f.legenda is .Some(_) {return faixas_legenda_selecionar(mut f,arquivo,.None)}
+    faixas_legenda_selecionar(mut f,arquivo,.Some(f.anterior ?? 0))
+}
+
+priv fn faixas_legenda_atualizar(mut f:FaixasPlayer) -> bool needs {VideoWin} {
+    if !f.job.ativo {return false}
+    if legenda_atualizar(mut f.job) is .Some(texto) {
+        f.embutida=legenda_srt(texto)
+        return true
+    }
+    if !f.job.erro.is_empty() {f.legenda=.None;return true}
+    false
+}
+
+priv fn faixas_legenda_texto(f:FaixasPlayer, tempo:f64) -> str {
+    let .Some(i)=f.legenda else {return ""}
+    if f.tem_externa && i==0 {return legenda_no_tempo(f.externa,tempo)}
+    legenda_no_tempo(f.embutida,tempo)
+}
+
+test "Faixas usam ordinais por tipo e legenda externa ocupa indice zero" {
+    let f=FaixasPlayer {legendas:["Externa: lado.srt"],tem_externa:true}
+    faixas_rotulos(mut f,"{\"streams\":[{\"codec_type\":\"audio\",\"codec_name\":\"flac\"},{\"codec_type\":\"video\"},{\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\",\"tags\":{\"language\":\"por\"}},{\"codec_type\":\"subtitle\",\"codec_name\":\"ass\",\"tags\":{\"title\":\"CC\"}},{\"codec_type\":\"audio\",\"codec_name\":\"opus\",\"tags\":{\"language\":\"eng\"}}]}")
+    assert f.audios.len()==2
+    assert f.audios[0]=="Áudio 1 (flac)"
+    assert f.audios[1]=="Áudio 2 (eng)"
+    assert f.legendas.len()==3
+    assert f.legendas[0]=="Externa: lado.srt"
+    assert f.legendas[1]=="Legenda 1 (por)"
+    assert f.legendas[2]=="Legenda 2 (CC)"
+}

@@ -1,0 +1,91 @@
+namespace motor
+
+pub extern service AudioWin32 {
+    fn iniciar(@ptr decoder:[u16],@ptr ffplay:[u16],@ptr destino:[u16],inicio:f64,velocidade:f64,volume:u32,zero:u32)->u64 = "pulse_audio_start"
+    fn parar(handle:u64) = "pulse_audio_stop"
+    fn tempo(handle:u64)->f64 = "pulse_audio_time"
+    fn volume(handle:u64,volume:u32) = "pulse_audio_volume"
+}
+
+priv fn audio_inicio(segundos:f64)->f64 {
+    if segundos.is_finite() && segundos>0.0 {std.num.min(segundos,std.u32.MAX.to_f64())} else {0.0}
+}
+
+priv fn audio_atempo(vel:f64)->str {
+    if vel<0.5 {"atempo=0.5,atempo=${vel*2.0}"}
+    else if vel>2.0 {"atempo=2,atempo=${vel/2.0}"}
+    else if vel==1.0 {""}
+    else {"atempo=$vel"}
+}
+
+priv fn audio_args(path:str,segundos:f64,volume:u64,vel:f64,faixa:u64,pcm:bool)->Vec<str> {
+    let micros=(audio_inicio(segundos)*1000000.0).to_u64()
+    let filtro=audio_atempo(vel)
+    let args:Vec<str>=if pcm {
+        ["-v","error","-nostdin","-protocol_whitelist","file","-ss","${micros}us","-i","file:$path",
+         "-map","0:a:$faixa","-vn","-sn","-dn"]
+    } else {
+        ["-nodisp","-vn","-sn","-autoexit","-loglevel","quiet","-protocol_whitelist","file","-ss","${micros}us",
+         "-volume","${std.num.min(volume,100)}","-ast","a:$faixa"]
+    }
+    if !filtro.is_empty() {
+        args.push("-af")
+        args.push(filtro.clone())
+    }
+    if pcm {
+        for arg in ["-f","f32le","-ac","2","-ar","48000","pipe:1"] {args.push(arg.clone())}
+    } else {
+        args.push("-i")
+        args.push("file:$path")
+    }
+    move args
+}
+
+priv fn audio_destino_teste()->Option<str> needs {VideoWin} {
+    let wide:Vec<u16>=Vec.filled(32768,0)
+    let n=VideoWin.env_local(std.sys.utf8_to_utf16_nul("PULSE_AUDIO_PCM"),mut wide,32768).to_u64()
+    if n==0 {return .None}
+    if n>=wide.len() {return .Some("")}
+    let path=std.sys.utf16_slice_to_utf8(wide.view_of()[0..n]) ?? return .Some("")
+    let minusc=std.text.ascii_lower_str(path)
+    if minusc.starts_with("g:/") || minusc.starts_with("g:\\") {return .Some(path.clone())}
+    .Some("")
+}
+
+priv fn audio_zero_teste()->bool needs {VideoWin} {
+    let wide:Vec<u16>=Vec.filled(2,0)
+    VideoWin.env_local(std.sys.utf8_to_utf16_nul("PULSE_AUDIO_ZERO"),mut wide,2)==1 && wide[0]==49
+}
+
+pub fn tocar_audio(path:str,segundos:f64,volume:u64,vel:f64,faixa:u64)->u64 needs {AudioWin32,VideoWin} {
+    if !(vel>=0.25 && vel<=4.0) || path.is_empty() || path.contains("\0") {return 0}
+    let destino=audio_destino_teste()
+    if destino==.Some("") {return 0}
+    let zero=audio_zero_teste()
+    let ffplay=if destino.is_some() || zero {""}
+        else {std.sys.win_build_command_line(video_programa("ffplay.exe"),audio_args(path,segundos,volume,vel,faixa,false))}
+    let decoder=std.sys.win_build_command_line(video_programa("ffmpeg.exe"),audio_args(path,segundos,volume,vel,faixa,true))
+    AudioWin32.iniciar(std.sys.utf8_to_utf16_nul(decoder),std.sys.utf8_to_utf16_nul(ffplay),
+        std.sys.utf8_to_utf16_nul(destino ?? ""),audio_inicio(segundos),vel,std.num.min(volume,100).to_u32(),if zero {1} else {0})
+}
+
+pub fn parar_audio(handle:u64) needs {AudioWin32} {AudioWin32.parar(handle)}
+
+pub fn audio_volume(handle:u64,volume:u64) needs {AudioWin32} {
+    AudioWin32.volume(handle,std.num.min(volume,100).to_u32())
+}
+
+pub fn audio_tempo(handle:u64)->Option<f64> needs {AudioWin32} {
+    let t=AudioWin32.tempo(handle)
+    if t.is_finite() && t>=0.0 {.Some(t)} else {.None}
+}
+
+test "PCM de áudio fixa faixa, formato, protocolo e filtros de velocidade" {
+    let args=audio_args("G:/som ação.wav",1.25,0,0.25,1,true)
+    assert args==["-v","error","-nostdin","-protocol_whitelist","file","-ss","1250000us","-i","file:G:/som ação.wav",
+        "-map","0:a:1","-vn","-sn","-dn","-af","atempo=0.5,atempo=0.5","-f","f32le","-ac","2","-ar","48000","pipe:1"]
+    let fallback=audio_args("G:/a b & c.mov",-5.0,120,4.0,0,false)
+    assert fallback==["-nodisp","-vn","-sn","-autoexit","-loglevel","quiet","-protocol_whitelist","file","-ss","0us",
+        "-volume","100","-ast","a:0","-af","atempo=2,atempo=2.0","-i","file:G:/a b & c.mov"]
+    assert audio_atempo(1.0)==""
+}

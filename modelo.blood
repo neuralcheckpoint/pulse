@@ -1,0 +1,11 @@
+namespace motor
+priv struct ShotQC {
+    nome:str, erro:str, total:u64, alertas:Vec<u64>,
+}
+priv struct FilaQC {
+    indice:str, shots:Vec<ShotQC>, selecionado:u64, inicio:u64, evento:u64, primeiro:u64,
+    miniaturas:Vec<u8>, aviso:str, nova:str, aprovada:str,
+}
+priv fn fila_nova()->FilaQC {
+    FilaQC {indice:"",shots:[],selecionado:0,inicio:0,evento:0,primeiro:0,miniaturas:[],aviso:"",nova:"",aprovada:""}
+}

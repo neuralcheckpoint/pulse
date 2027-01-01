@@ -1,0 +1,215 @@
+namespace motor
+
+priv struct NotaCliente {
+    linha:u64, indice:u64, id:str, autor:str, texto:str, plano:str,
+    feita:bool, versao:str, inicio:u64, fim:u64,
+}
+
+priv struct NotasCliente { arquivo:str="", texto:str="", lista:Vec<NotaCliente>=[] }
+
+priv fn feedback_ler(path:str, limite:u64)->Option<str> needs {std.sys.Fs} {
+    try {
+        let meta = std.sys.Fs.stat(path)?
+        if !(meta.kind is .File) || meta.len>limite {return .None}
+        let dados=std.sys.Fs.read(path)?
+        if dados.len()>limite {return .None}
+        .Some(std.text.from_utf8_slice(dados.view_of())?)
+    } catch {std.sys.IoError {..}=>.None,std.Malformed {..}=>.None}
+}
+
+priv fn feedback_raiz(path:str)->str {
+    std.path.parent_in(.Windows,path) ?? ""
+}
+
+priv fn feedback_encontrar(arquivo:str)->str needs {std.sys.Fs} {
+    if arquivo.is_empty() {return ""}
+    let pasta=feedback_raiz(arquivo)
+    for _ in 0..6 {
+        if pasta.is_empty() {break}
+        let raiz=std.path.join_in(.Windows,pasta,"_feedback")
+        let entradas=std.sys.Fs.list(raiz) ?? []
+        // SystemFs orders entries by name.
+        let ultima=""
+        for entrada in entradas {
+            let destino=std.path.join_in(.Windows,std.path.join_in(.Windows,raiz,entrada.name),"feedback.md")
+            let regular=try {std.sys.Fs.stat(destino)?.kind is .File} catch {std.sys.IoError {..}=>false}
+            if regular {ultima=destino}
+        }
+        if !ultima.is_empty() {return ultima}
+        let pai=feedback_raiz(pasta)
+        if pai==pasta {break}
+        pasta=pai
+    }
+    ""
+}
+
+priv fn nota_ler(s:str, linha:u64, seq:Vec<str>, total:u64)->Option<NotaCliente> {
+    let t=legenda_sem_bom(s).trim()
+    if !t.starts_with("- [") {return .None}
+    let marca=std.text.split_once(t[3..t.len()],"]") ?? return .None
+    let feita=!marca.before.trim().is_empty()
+    let corpo=marca.after.trim()
+    let versao=""
+    if feita && corpo.starts_with("(") {
+        let partes:Option<std.text.Pair>=try {.Some(std.text.split_once(corpo[1..corpo.len()],")")?)} catch {std.NotFound {}=>.None}
+        if partes is .Some(p) {
+            versao=p.before.clone()
+            corpo=p.after.trim()
+        }
+    }
+    let id=std.text.split_once(corpo," · ") ?? return .None
+    let onde=std.text.split_once(id.after," · ") ?? return .None
+    let autor=std.text.split_once(onde.after," · ") ?? return .None
+    let texto=std.text.split_once(autor.after,"→") ?? std.text.Pair {before:autor.after.clone(),after:""}
+    let citacao=texto.before.trim()
+    let a=0
+    let b=citacao.len()
+    while a<b && citacao.byte(a)==34 {a+=1}
+    while b>a && citacao.byte(b-1)==34 {b-=1}
+    let campo=onde.before.clone()
+    let digito=3
+    let quadro=0
+    if total>0 && campo.starts_with("fr ") {
+        while digito<campo.len() && digito_serie(campo.byte(digito)) {digito+=1}
+        if digito>3 {
+            let numero=std.num.parse_u64(campo[3..digito]) ?? 0
+            quadro=fonte_indice(seq,total,numero)
+        }
+    }
+    let inicio=std.text.find(s,"- [") ?? return .None
+    let corpo_i=std.text.find(s[inicio..s.len()],corpo) ?? return .None
+    .Some(NotaCliente {linha,indice:quadro,id:id.before,autor:autor.before,
+        texto:citacao[a..b].clone(),plano:texto.after.trim(),feita,versao,inicio,fim:inicio+corpo_i})
+}
+
+priv fn notas_lista(texto:str,seq:Vec<str>,total:u64)->Vec<NotaCliente> {
+    let lista:Vec<NotaCliente>=[]
+    let linha=0
+    for s in texto.split("\n") {
+        if nota_ler(s,linha,seq,total) is .Some(n) {lista.push(move n)}
+        linha+=1
+    }
+    lista
+}
+
+priv fn notas_carregar(arquivo:str,seq:Vec<str>,total:u64)->NotasCliente needs {std.sys.Fs} {
+    let caminho=feedback_encontrar(arquivo)
+    if caminho.is_empty() {return NotasCliente {}}
+    let texto=feedback_ler(caminho,8388608) ?? return NotasCliente {}
+    let lista=notas_lista(texto,seq,total)
+    NotasCliente {arquivo:caminho,texto:move texto,lista:move lista}
+}
+
+priv fn notas_marca(versao:str)->str {
+    if versao.is_empty() {return "- [x] "}
+    let n=std.num.parse_u64(versao) ?? return "- [x] "
+    let v=versao_texto(n,3)
+    "- [x] (v$v) "
+}
+
+priv fn notas_editar(n:NotasCliente,quadro:u64,versao:str)->Option<(str,u64)> {
+    notas_editar_selecao(n,quadro,"",versao)
+}
+
+priv fn notas_editar_selecao(n:NotasCliente,quadro:u64,id:str,versao:str)->Option<(str,u64)> {
+    let saida:Vec<u8>=[]
+    let i:u64=0
+    let j:u64=0
+    let qtd:u64=0
+    for linha in n.texto.split("\n") {
+        if i>0 {saida.push(10)}
+        if j<n.lista.len() && n.lista[j].linha==i {
+            let nota=n.lista[j]
+            if (id.is_empty() && nota.indice==quadro) || (!id.is_empty() && nota.id==id) {
+                saida.push_bytes(std.bytes.of_str(linha[0..nota.inicio]))
+                let marca=if nota.feita {"- [ ] "} else {notas_marca(versao)}
+                saida.push_bytes(std.bytes.of_str(marca))
+                saida.push_bytes(std.bytes.of_str(linha[nota.fim..linha.len()]))
+                qtd+=1
+            } else {saida.push_bytes(std.bytes.of_str(linha))}
+            j+=1
+        } else {saida.push_bytes(std.bytes.of_str(linha))}
+        i+=1
+    }
+    if qtd==0 {return .None}
+    let texto=std.text.from_utf8_slice(saida.view_of()) ?? return .None
+    .Some((move texto,qtd))
+}
+
+priv fn notas_alternar(mut n:NotasCliente,quadro:u64,versao:str,seq:Vec<str>,total:u64)->str needs {std.sys.Fs} {
+    let .Some((novo,qtd))=notas_editar(n,quadro,versao) else {return ""}
+    if feedback_ler(n.arquivo,8388608) != .Some(n.texto.clone()) {return "O feedback.md mudou. Reabra a mídia para atualizar as notas."}
+    let ok=try {std.sys.Fs.write_atomic(n.arquivo,novo)?;true} catch {std.sys.IoError {..}=>false}
+    if !ok {return "Não foi possível gravar o feedback.md."}
+    n.lista=notas_lista(novo,seq,total)
+    n.texto=novo
+    if qtd==1 {"Nota atualizada"} else {"$qtd notas atualizadas"}
+}
+
+priv fn notas_pintar_marcas(dc:u64,n:NotasCliente,w:i32,h:i32,total:u64) needs {BarraWin} {
+    if total<=1 || w<=259 {return}
+    // Open notes take precedence when more than one note lands on the same pixel.
+    for feita in [true,false] {
+        for nota in n.lista {
+            if nota.feita!=feita {continue}
+            let x=barra_x_quadro(nota.indice,total,184,w-75)
+            barra_ret(dc,if feita {BARRA_TRILHO} else {BARRA_FORTE},x-2,h-11,4,5)
+        }
+    }
+}
+
+priv fn notas_clique(n:NotasCliente,x:i32,y:i32,w:i32,h:i32,total:u64)->Option<u64> {
+    if total<=1 || w<=259 || y<h-13 || y>h-5 {return .None}
+    for nota in n.lista {
+        let coluna=barra_x_quadro(nota.indice,total,184,w-75)
+        if coluna-4<=x && x<=coluna+4 {return .Some(nota.indice)}
+    }
+    .None
+}
+
+priv fn notas_pintar_visor(dc:u64,n:NotasCliente,quadro:u64,w:i32,h:i32) needs {BarraWin} {
+    if n.lista.is_empty() {return}
+    let salvo=BarraWin.salvar(dc)
+    let fonte=barra_fonte("Segoe UI",14)
+    let anterior=if fonte!=0 {BarraWin.selecionar(dc,fonte)} else {0}
+    BarraWin.fundo(dc,1)
+    let y:i32=46
+    for nota in n.lista {
+        if nota.indice!=quadro || y+24>h-56 || w<80 {continue}
+        let estado=if !nota.feita {""} else if nota.versao.is_empty() {"✓  "} else {"✓ ${nota.versao}  "}
+        let texto="$estado${nota.id} · ${nota.autor}: ${nota.texto}"
+        barra_texto(dc,texto,if nota.feita {BARRA_TEXTO} else {BARRA_FORTE},12,y,w-24,22,0x8800)
+        y+=22
+        if !nota.plano.is_empty() && y+22<=h-56 {
+            barra_texto(dc,"→ ${nota.plano}",BARRA_TEXTO,24,y,w-36,22,0x8800)
+            y+=24
+        }
+    }
+    if anterior!=0 {BarraWin.selecionar(dc,anterior)}
+    if fonte!=0 {BarraWin.apagar(fonte)}
+    if salvo!=0 {let _=BarraWin.restaurar(dc,salvo)}
+}
+
+test "feedback alterna só as notas do quadro e preserva BOM CRLF e demais linhas" {
+    let t="\u{FEFF}# Título\r\n  - [ ] f01 · fr 1003 · Léa · \"borda\" → baixa\r\n- [x] (v006) f02 · fr 1002 · Rui · \"som\"\r\n- [ ] f03 · geral · Rui · \"luz\""
+    let seq:Vec<str>=["a.1001.exr","a.1002.exr","a.1004.exr"]
+    let lista=notas_lista(t,seq,3)
+    assert lista.len()==3 && lista[0].indice==1 && lista[2].indice==0
+    assert lista[0].texto=="borda" && lista[0].plano=="baixa" && lista[1].versao=="v006"
+    let n=NotasCliente {texto:t,lista:move lista}
+    let (novo,qtd)=notas_editar(n,1,"007") ?? ("",0)
+    assert qtd==2
+    assert novo=="\u{FEFF}# Título\r\n  - [x] (v007) f01 · fr 1003 · Léa · \"borda\" → baixa\r\n- [ ] f02 · fr 1002 · Rui · \"som\"\r\n- [ ] f03 · geral · Rui · \"luz\""
+    assert notas_editar(n,2,"") is .None
+}
+
+priv fn mcp_resolver_nota(mut n:NotasCliente,id:str,versao:str,seq:Vec<str>,total:u64)->str needs {std.sys.Fs} {
+    let .Some((novo,qtd))=notas_editar_selecao(n,0,id,versao) else {return "Nota $id não encontrada."}
+    if qtd!=1 {return "Mais de uma nota possui o ID $id."}
+    if feedback_ler(n.arquivo,8388608) != .Some(n.texto.clone()) {return "O feedback.md mudou. Reabra a mídia para atualizar as notas."}
+    let ok=try {std.sys.Fs.write_atomic(n.arquivo,novo)?;true} catch {std.sys.IoError {..}=>false}
+    if !ok {return "Não foi possível gravar o feedback.md."}
+    n.lista=notas_lista(novo,seq,total)
+    n.texto=novo
+    ""
+}

@@ -1,0 +1,854 @@
+namespace motor
+
+@derive(Copy)
+priv struct RevisaoMedida {
+    media: f32, dif: f32, flags: u64,
+}
+priv struct RevisaoAlerta {
+    quadro: u64, tipo: str, grave: bool, motivo: str,
+}
+priv struct RevisaoAmostra {
+    quadro: u64, ini: u64, fim: u64, grave: bool, motivo: str,
+}
+priv struct Revisao {
+    origem: str = "", contra: str = "", erro: str = "", cor: ExrCor = ExrCor {desligada:true},
+    ini: u64 = 0, fim: u64 = 0, feitos: u64 = 0,
+    fonte_total: u64 = 0,
+    selecionado: Option<u64> = .None,
+    repetir: Option<(u64,u64)> = .None,
+    trechos: Vec<(u64,u64)> = [],
+    medidas: Vec<RevisaoMedida> = [],
+    alertas: Vec<RevisaoAlerta> = [],
+    fora: Vec<(u64,f32)> = [],
+    qc: u64 = 0, proc: u64 = 0,
+    qc_linha: Vec<u8> = [], proc_linha: Vec<u8> = [],
+    qc_temporal:bool=false, qc_descartar:bool=false,
+    qc_erro: str = "",
+    qc_publicado: u64 = 0, qc_enviado: u64 = 0,
+    folha: Vec<RevisaoAmostra> = [],
+    folha_total: u64 = 0, folha_parcial: bool = false,
+    folha_proc: u64 = 0, folha_lidos: u64 = 0, folha_erro: bool = false,
+    folha_pixels: Vec<u8> = [], folha_w: u64 = 0, folha_h: u64 = 0,
+}
+
+priv fn revisao_nova() -> Revisao { Revisao {} }
+
+priv fn revisao_exe()->str needs { VideoWin } {
+    let caminho:Vec<u16> = Vec.filled(32768,0)
+    let n = VideoWin.module_path(0,mut caminho,32768).to_u64()
+    if n == 0 || n >= 32768 {return ""}
+    std.sys.utf16_slice_to_utf8(caminho.view_of()[0..n]) ?? ""
+}
+
+priv fn revisao_iniciar(modo:str,a:str,b:str,ini:u64,fim:u64,camada:str,extras:str)->u64 needs {VideoWin} {
+    let exe = revisao_exe()
+    if exe.is_empty() {return 0}
+    video_spawn(exe,["--revisao-worker",modo.clone(),a.clone(),if b.is_empty() {""} else {b.clone()},"$ini","$fim",camada.clone(),extras.clone()])
+}
+
+priv fn revisao_folha_fechar(mut r:Revisao) needs {VideoWin} {
+    fechar_video(r.folha_proc)
+    r.folha_proc=0
+    r.folha.clear()
+    r.folha_pixels.clear()
+    r.folha_lidos=0
+    r.folha_erro=false
+}
+
+priv fn revisao_fechar(mut r:Revisao,mut s:Estado) needs {VideoWin} {
+    fechar_video(r.proc)
+    r.proc=0
+    r.proc_linha.clear()
+    revisao_folha_fechar(mut r)
+    if r.repetir is .Some(_) {s.tocando=false}
+    r.repetir=.None
+    r.selecionado=.None
+    r.origem=""
+    r.contra=""
+    r.erro=""
+    r.trechos.clear()
+    r.feitos=0
+}
+
+priv fn revisao_liberar(mut r:Revisao,mut s:Estado) needs {VideoWin} {
+    revisao_fechar(mut r,mut s)
+    fechar_video(r.qc)
+    r.qc=0
+}
+
+priv fn revisao_agrupar(mut rangos:[(u64,u64)],i:u64)->bool {
+    if rangos.len == 0 {return false}
+    let (ini,fim) = rangos[rangos.len-1]
+    if i > fim && i-fim > 2 {return false}
+    rangos[rangos.len-1]=(ini,std.num.max(fim,i))
+    true
+}
+
+priv fn revisao_numero(seq:[str],indice:u64)->u64 {
+    if indice<seq.len {numero_serie(seq[indice])} else {indice+1}
+}
+
+priv fn revisao_alertas(r:Revisao,_seq:[str])->Vec<RevisaoAlerta> {
+    let a:Vec<RevisaoAlerta> = []
+    for x in r.alertas {
+        a.push(RevisaoAlerta {quadro:x.quadro,tipo:x.tipo.clone(),grave:x.grave,motivo:x.motivo.clone()})
+    }
+    for f in r.fora {
+        if analise_pedido_alerta(f.1) {a.push(RevisaoAlerta {quadro:f.0,tipo:"fora_do_pedido",grave:false,motivo:"mudou fora do pedido: ${f.1*100.0}% da imagem"})}
+    }
+    a.sort_by {x,y=>x.quadro.cmp(y.quadro)}
+    move a
+}
+
+priv fn revisao_fora(mut r:Revisao,i:u64,fracao:f32) {
+    for k in 0..r.fora.len() {
+        if r.fora[k].0==i {r.fora[k]=(i,fracao);revisao_atualizar_trechos(mut r);return}
+    }
+    r.fora.push((i,fracao))
+    revisao_atualizar_trechos(mut r)
+}
+
+priv fn revisao_fora_limpar(mut r:Revisao) {
+    r.fora.clear()
+    revisao_atualizar_trechos(mut r)
+}
+
+priv fn revisao_adicionar(mut lista:Vec<RevisaoAlerta>,i:u64,tipo:str,grave:bool,motivo:str) {
+    lista.push(RevisaoAlerta {quadro:i,tipo:tipo.clone(),grave:grave,motivo:motivo.clone()})
+}
+
+priv fn revisao_medidas(mut r:Revisao) {
+    let ds:Vec<u64> = []
+    // The worker emits fixed-point deltas; sort integers for a total order.
+    for m in r.medidas {
+        if m.dif>=0.0 {ds.push((m.dif*1000000000.0).to_u64())}
+    }
+    ds.sort_by {x,y=>x.cmp(y)}
+    let mediana=if ds.is_empty() {0.0} else {ds[ds.len()/2].to_f32()/1000000000.0}
+    let lista:Vec<RevisaoAlerta> = []
+    for i in 0..r.medidas.len() {
+        let m=r.medidas[i]
+        if m.flags & 64 != 0 {
+            revisao_adicionar(mut lista,i,"ilegivel",true,"quadro não abre")
+            continue
+        }
+        if i>0 && m.dif>=0.0 {
+            let f=qc_alertas_temporais(m.media,r.medidas[i-1].media,m.dif,mediana,ds.len())
+            if f & 1 != 0 {revisao_adicionar(mut lista,i,"salto",false,"salto ou piscada")}
+            if f & 2 != 0 {revisao_adicionar(mut lista,i,"repetido",false,"quadro repetido: igual ao anterior")}
+        }
+        if m.flags & 1 != 0 {revisao_adicionar(mut lista,i,"preto",false,"quadro preto")}
+        if m.flags & 2 != 0 {revisao_adicionar(mut lista,i,"nao_finito",true,"valores NaN ou infinitos")}
+        if m.flags & 4 != 0 {revisao_adicionar(mut lista,i,"negativo",false,"valores negativos")}
+        if m.flags & 8 != 0 {revisao_adicionar(mut lista,i,"acima",false,"valores acima de 30")}
+        if m.flags & 16 != 0 {revisao_adicionar(mut lista,i,"premult",false,"parece não premultiplicado")}
+        if m.flags & 32 != 0 {revisao_adicionar(mut lista,i,"banding",false,"banding: degradê em degraus")}
+        if m.flags & 128 != 0 {revisao_adicionar(mut lista,i,"bbox_fora",false,"bbox passa do formato")}
+        if m.flags & 256 != 0 {revisao_adicionar(mut lista,i,"borda_esticada",false,"borda esticada")}
+    }
+    r.alertas=move lista
+    revisao_atualizar_trechos(mut r)
+}
+
+priv fn revisao_atende(a:RevisaoAlerta,origem:str)->bool {
+    if origem=="graves" {a.grave} else if origem=="fora" {a.tipo=="fora_do_pedido"} else {true}
+}
+
+priv fn revisao_atualizar_trechos(mut r:Revisao) {
+    if r.origem.is_empty() || r.origem=="mudancas" {return}
+    let anterior:Option<(u64,u64)> = if r.selecionado is .Some(k) && k<r.trechos.len() {.Some(r.trechos[k])} else {.None}
+    r.feitos=0
+    r.trechos.clear()
+    r.selecionado=.None
+    if r.origem=="fora" {
+        for f in r.fora {if f.0>=r.ini && f.0<=r.fim {r.feitos+=1}}
+    } else if r.medidas.len()>r.ini {
+        r.feitos=std.num.min(r.medidas.len(),r.fim+1)-r.ini
+    }
+    let alertas=revisao_alertas(r,[])
+    for a in alertas {
+        if a.quadro<r.ini || a.quadro>r.fim || !revisao_atende(a,r.origem) {continue}
+        if !revisao_agrupar(mut r.trechos,a.quadro) {r.trechos.push((a.quadro,a.quadro))}
+    }
+    if anterior is .Some((ini,fim)) {
+        for k in 0..r.trechos.len() {
+            let (a,b)=r.trechos[k]
+            if a<=fim && b>=ini {r.selecionado=.Some(k);break}
+        }
+    }
+}
+
+priv fn revisao_amostras(r:Revisao,limite:u64)->Vec<RevisaoAmostra> {
+    let itens:Vec<RevisaoAmostra> = []
+    if r.proc!=0 || !r.erro.is_empty() || limite==0 {return move itens}
+    let alertas=revisao_alertas(r,[])
+    let p=0
+    for t in r.trechos {
+        let (i,f)=t
+        let quadro=i
+        let grave=false
+        let motivo=""
+        while p<alertas.len() && alertas[p].quadro<i {p+=1}
+        if r.origem!="mudancas" {
+            let k=p
+            while k<alertas.len() && alertas[k].quadro<=f {
+                let a=alertas[k]
+                if revisao_atende(a,r.origem) && (motivo.is_empty() || a.grave) {
+                    quadro=a.quadro
+                    motivo=a.motivo.clone()
+                    grave=a.grave
+                    if grave {break}
+                }
+                k+=1
+            }
+            if motivo.is_empty() {continue}
+        }
+        itens.push(RevisaoAmostra {quadro:quadro,ini:i,fim:f,grave:grave,motivo:motivo})
+    }
+    if itens.len()<=limite {return move itens}
+    let escolhidos:Vec<RevisaoAmostra> = []
+    for grave in [true,false] {
+        for a in itens {
+            if a.grave==grave && escolhidos.len()<limite {
+                escolhidos.push(RevisaoAmostra {quadro:a.quadro,ini:a.ini,fim:a.fim,grave:a.grave,motivo:a.motivo.clone()})
+            }
+        }
+    }
+    escolhidos.sort_by {a,b=>a.quadro.cmp(b.quadro)}
+    move escolhidos
+}
+
+priv fn revisao_total(r:Revisao)->u64 {
+    if r.origem.is_empty() {0} else {r.fim-r.ini+1}
+}
+priv fn revisao_parcial(r:Revisao)->bool {r.feitos<revisao_total(r)}
+priv fn revisao_folha_estado(r:Revisao)->str {
+    if r.folha.is_empty() {"null"} else if r.folha_proc!=0 {"\"montando\""} else if r.folha_erro {"\"erro\""} else {"\"pronta\""}
+}
+
+priv fn revisao_json(r:Revisao,seq:[str])->str {
+    let faixas:Vec<str> = []
+    for t in r.trechos {faixas.push("[${revisao_numero(seq,t.0)},${revisao_numero(seq,t.1)}]")}
+    let voltar=if r.repetir is .Some((i,f)) {"[${revisao_numero(seq,i)},${revisao_numero(seq,f)}]"} else {"null"}
+    let selecionado=if r.selecionado is .Some(k) {"${k+1}"} else {"null"}
+    let origem=if r.origem.is_empty() {"null"} else {mcp_citar(r.origem)}
+    let contra=if r.contra.is_empty() {"null"} else {mcp_citar(r.contra)}
+    let erro=if r.erro.is_empty() {"null"} else {mcp_citar(r.erro)}
+    "{\"origem\":$origem,\"contra\":$contra,\"medidos\":${r.feitos},\"total\":${revisao_total(r)},\"analisando\":${r.proc!=0},\"erro\":$erro,\"trechos\":[${revisao_juntar(faixas,",")}],\"folha\":${revisao_folha_estado(r)},\"parcial\":${revisao_parcial(r)},\"selecionado\":$selecionado,\"loop\":$voltar}"
+}
+
+priv fn revisao_juntar(partes:[str],sep:str)->str {
+    let bytes:Vec<u8> = []
+    for i in 0..partes.len {
+        if i>0 {bytes.push_bytes(std.bytes.of_str(sep))}
+        bytes.push_bytes(std.bytes.of_str(partes[i]))
+    }
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}
+
+priv fn revisao_qc_json(r:Revisao,seq:[str])->str {
+    let linhas:Vec<str> = []
+    for a in revisao_alertas(r,seq) {
+        linhas.push("{\"quadro\":${revisao_numero(seq,a.quadro)},\"tipo\":${mcp_citar(revisao_tipo_mcp(a.tipo))},\"grave\":${a.grave},\"texto\":${mcp_citar(a.motivo)}}")
+    }
+    let erro=if r.qc_erro.is_empty() {"null"} else {mcp_citar(r.qc_erro)}
+    "{\"medidos\":${r.medidas.len()},\"total\":${r.fonte_total},\"fora_medidos\":${r.fora.len()},\"parcial\":${r.medidas.len()<r.fonte_total},\"erro\":$erro,\"alertas\":[${revisao_juntar(linhas,",")}]}"
+}
+
+priv fn revisao_texto(r:Revisao)->str {
+    if r.origem.is_empty() {return ""}
+    if !r.erro.is_empty() {return r.erro.clone()}
+    if r.proc!=0 {return "Comparando ${r.feitos}/${revisao_total(r)}  ·  Esc"}
+    let origem=match r.origem {"mudancas"=>"Mudanças","graves"=>"Graves","fora"=>"Fora do pedido",_=>"QC"}
+    let n=r.trechos.len()
+    let status=if r.selecionado is .Some(k) {"${k+1}/$n"} else {"$n"}
+    let cobertura=if revisao_parcial(r) {"  ·  ${r.feitos}/${revisao_total(r)} medidos"} else {""}
+    let teclas=if n==0 {"Esc"} else {"J / Shift+J  ·  F6  ·  Esc"}
+    "$origem $status$cobertura  ·  $teclas"
+}
+
+priv fn revisao_mini(p:[u8],w:u64,h:u64,mut mini:[f32])->f32 {
+    for k in 0..mini.len {
+        let i=((k/64)*h/36*w+(k%64)*w/64)*4
+        mini[k]=(0.2126*p[i+2].to_f32()+0.7152*p[i+1].to_f32()+0.0722*p[i].to_f32())/255.0
+    }
+    qc_media(mini)
+}
+
+priv fn revisao_mudou(a:Comparacao,b:Comparacao)->bool {
+    let aw=a.info.w.to_u64()
+    let ah=a.info.h.to_u64()
+    let bw=b.info.w.to_u64()
+    let bh=b.info.h.to_u64()
+    let gw=std.num.min(960,std.num.min(aw,bw))
+    let gh=std.num.max(1,gw*ah/aw)
+    let mudou:u64=0
+    for y in 0..gh {
+        let la=((2*y+1)*ah/(2*gh))*aw
+        let lb=((2*y+1)*bh/(2*gh))*bw
+        for x in 0..gw {
+            let i=(la+(2*x+1)*aw/(2*gw))*4
+            let j=(lb+(2*x+1)*bw/(2*gw))*4
+            let l1=mudancas_luma(a.pixels,i)
+            let l2=mudancas_luma(b.pixels,j)
+            if l1.to_i32()-l2.to_i32()>2 || l2.to_i32()-l1.to_i32()>2 {
+                mudou+=1
+            }
+        }
+        if mudou*2000>gw*gh {return true}
+    }
+    false
+}
+
+priv fn revisao_worker(args:[str])->u8 needs {VideoWin,McpWin,RevisaoWin,std.sys.Fs} {
+    if args.len!=8 && args.len!=15 {return 2}
+    let _=RevisaoWin.prioridade(McpWin.process(),16384)
+    let modo=args[1]
+    let pa=args[2]
+    let pb=args[3]
+    let ini=std.num.parse_u64(args[4]) ?? std.u64.MAX
+    let fim=std.num.parse_u64(args[5]) ?? std.u64.MAX
+    let camada=args[6]
+    let extras=args[7]
+    if ini>fim {return 2}
+    if modo=="emenda" {return emenda_worker(pa,pb,ini)}
+    if modo=="qc" && video_is_exr(pa) {
+        return revisao_exr_qc(pa,ini,fim,camada)
+    }
+    if modo=="mudancas" && video_is_exr(pa) && video_is_exr(pb) {
+        return revisao_exr_pares(pa,pb,ini,fim,camada)
+    }
+    let cor=if args.len==15 && modo=="folha" {ExrCor {desligada:args[9]=="1",config:args[10].clone(),entrada:args[11].clone(),
+        display:args[12].clone(),view:args[13].clone(),look:args[14].clone()}} else {ExrCor {desligada:true}}
+    let stops=if args.len==15 {std.num.parse_f64(args[8]) ?? 0.0} else {0.0}
+    let a=comparacao_abrir(pa,info_comparacao(pa,cor))
+    defer fechar_video(a.stream)
+    if a.total==0 || ini>fim || fim>=a.total {return 2}
+    a.info.exato=false
+    if modo=="folha" {
+        let ds=extras.split(",")
+        let tw=std.num.min(256,a.info.w.to_u64())
+        let th=std.num.max(1,tw*a.info.h.to_u64()/a.info.w.to_u64())
+        if th>4096 || ds.is_empty() || ds.len()>12 {return 2}
+        for item in ds {
+            let i=std.num.parse_u64(item) ?? std.u64.MAX
+            if i<ini || i>fim {return 2}
+            let tela=novo();tela.stops=stops
+            let lido=comparacao_ler(mut a,i,camada,tela,cor)
+            let mini=if lido {revisao_reduzir(a.pixels,a.info.w.to_u64(),a.info.h.to_u64(),tw,th)} else {Vec.filled<u8>(tw*th*4,0)}
+            if lido && !a.cor_pronta && !video_is_exr(a.caminho) {cor_processar(mut mini,tw,0,stops,0)}
+            if !mcp_escrever([if lido {1} else {0}]) || !mcp_escrever(mini) {return 1}
+        }
+        return 0
+    }
+    let b=comparacao_abrir(pb,info_comparacao(pb,cor))
+    defer fechar_video(b.stream)
+    b.info.exato=false
+    if modo=="mudancas" && b.total==0 {return 2}
+    if modo!="mudancas" && modo!="qc" {return 2}
+    let mini:Vec<f32> = Vec.filled(2304,0.0)
+    let anterior:Vec<f32> = Vec.filled(2304,0.0)
+    let previo=false
+    let grade_anterior=AnaliseGrade {}
+    let tempo=modo=="qc" && extras=="tempo1" && !a.info.imagem
+    for i in ini..(fim+1) {
+        if modo=="qc" && revisao_ceder(a.info,true,true) && RevisaoWin.classe(McpWin.process())==64 {
+            VideoWin.pausar(revisao_pausa_qc(a.info))
+        }
+        let lido=comparacao_ler(mut a,i,camada,novo(),cor)
+        if modo=="mudancas" {
+            let j=comparacao_indice(a.serie,b.serie,a.total,b.total,i)
+            if !lido || !comparacao_ler(mut b,j,camada,novo(),cor) {return 1}
+            if !mcp_escrever(std.bytes.of_str(if revisao_mudou(a,b) {"1\n"} else {"0\n"})) {return 1}
+        } else if lido {
+            let media=revisao_mini(a.pixels,a.info.w.to_u64(),a.info.h.to_u64(),mut mini)
+            let dif=if previo {qc_dif_mini(mini,anterior)} else {-1.0}
+            let flags=qc_alertas_quadro(media,0,0,1,0,0.0,0.0)|qc_espacial_video(a.pixels,a.info.w.to_u64(),a.info.h.to_u64())
+            let registro="$media,$dif,$flags"
+            if tempo && i-ini<=CURVAS_LIMITE {
+                let atual=analise_grade(a.pixels,a.info.w,a.info.h)
+                let linha=curvas_linha(i,grade_anterior,atual,previo)
+                registro="$registro|$linha"
+                grade_anterior=move atual
+            }
+            if !mcp_escrever(std.bytes.of_str("$registro\n")) {return 1}
+            for k in 0..mini.len() {anterior[k]=mini[k]}
+            previo=true
+        } else {
+            if !mcp_escrever(std.bytes.of_str("0,-1,64\n")) {return 1}
+            previo=false
+        }
+    }
+    0
+}
+
+priv const REVISAO_QC_LINHA_MAX:u64=16384
+
+priv fn revisao_qc_linha(mut r:Revisao,mut c:Curvas,l:str) {
+    if r.medidas.len()>=r.fonte_total {return}
+    let partes=l.split("|")
+    let campos=partes[0].split(",")
+    let q=r.medidas.len()
+    if campos.len()==3 && !r.qc_descartar {
+        let media=(std.num.parse_f64(campos[0]) ?? 0.0).to_f32()
+        let dif=(std.num.parse_f64(campos[1]) ?? -1.0).to_f32()
+        let flags=std.num.parse_u64(campos[2]) ?? 64
+        r.medidas.push(RevisaoMedida {media:media,dif:dif,flags:flags})
+        if r.qc_temporal && partes.len()>1 &&
+           (partes.len()!=2 || !curvas_receber(mut c,partes[1],q)) {
+            r.qc_erro="registro temporal de QC inválido"
+        }
+    } else if r.qc_temporal {
+        // A malformed record must not shift the indices of following measurements.
+        r.medidas.push(RevisaoMedida {media:0.0,dif:-1.0,flags:64})
+        r.qc_erro="registro de QC inválido"
+    }
+}
+
+priv fn revisao_receber(mut r:Revisao,mut s:Estado,mut c:Curvas)->bool needs {VideoWin} {
+    let sujo=false
+    if !r.origem.is_empty() && (r.ini!=s.ini || r.fim!=s.fim) {revisao_fechar(mut r,mut s);sujo=true}
+    if r.qc==0 && r.proc==0 && r.folha_proc==0 {return sujo}
+    let buf:Vec<u8> = Vec.filled(32768,0)
+    if r.qc!=0 {
+        let n=video_pipe_disponivel(r.qc,mut buf)
+        if n>0 {
+            for k in 0..n {
+                if buf[k]!=10 {
+                    if !r.qc_descartar {
+                        if r.qc_linha.len()<REVISAO_QC_LINHA_MAX {r.qc_linha.push(buf[k])}
+                        else {r.qc_descartar=true}
+                    }
+                    continue
+                }
+                let l=std.text.from_utf8_slice(r.qc_linha.view_of()) ?? ""
+                revisao_qc_linha(mut r,mut c,l)
+                r.qc_linha.clear()
+                r.qc_descartar=false
+            }
+        } else if video_saida(r.qc) is .Some(ok) {
+            fechar_video(r.qc)
+            r.qc=0
+            if !ok || r.medidas.len()!=r.fonte_total {r.qc_erro="varredura QC interrompida"}
+        }
+        let agora=VideoWin.relogio()
+        if r.qc==0 || (r.medidas.len()!=r.qc_enviado && (r.medidas.len()==r.fonte_total || agora-r.qc_publicado>=350)) {
+            revisao_medidas(mut r)
+            r.qc_publicado=agora
+            r.qc_enviado=r.medidas.len()
+            sujo=true
+        }
+    }
+    if r.proc!=0 {
+        let n=video_pipe_disponivel(r.proc,mut buf)
+        for k in 0..n {
+            if buf[k]!=10 {if r.proc_linha.len()<64 {r.proc_linha.push(buf[k])};continue}
+            if r.feitos<revisao_total(r) {
+                let i=r.ini+r.feitos
+                if r.proc_linha.len()==1 && r.proc_linha[0]==49 {
+                    if !revisao_agrupar(mut r.trechos,i) {r.trechos.push((i,i))}
+                }
+                r.feitos+=1
+                sujo=true
+            }
+            r.proc_linha.clear()
+        }
+        if n==0 && video_saida(r.proc) is .Some(ok) {
+            fechar_video(r.proc)
+            r.proc=0
+            if !ok || r.feitos!=revisao_total(r) {r.erro="comparação interrompida"}
+            sujo=true
+        }
+    }
+    if r.folha_proc!=0 {
+        let esperado=r.folha_pixels.len()
+        let n=if r.folha_lidos<esperado {video_pipe_disponivel(r.folha_proc,mut r.folha_pixels.items.slice_mut(r.folha_lidos,esperado))} else {0}
+        r.folha_lidos+=n
+        if n==0 && video_saida(r.folha_proc) is .Some(ok) {
+            fechar_video(r.folha_proc)
+            r.folha_proc=0
+            r.folha_erro=!ok || r.folha_lidos!=esperado
+            sujo=true
+        }
+    }
+    sujo
+}
+
+priv fn revisao_tocar(mut r:Revisao,mut s:Estado,k:u64)->str needs {VideoWin} {
+    if k>=r.trechos.len() {return "trecho indisponível"}
+    let (i,f)=r.trechos[k]
+    let contexto=std.f64.round(s.fps*0.25).to_u64()
+    let a=if i-r.ini<contexto {r.ini} else {i-contexto}
+    let b=f+std.num.min(r.fim-f,contexto)
+    r.selecionado=.Some(k)
+    r.repetir=.Some((a,b))
+    s.quadro=a
+    s.tocando=true
+    if !r.contra.is_empty() {s.modo=1}
+    revisao_folha_fechar(mut r)
+    ""
+}
+
+priv fn revisao_acao(mut r:Revisao,mut s:Estado,acao:str,arquivo:str,seq:[str],meta:VideoInfo,fonte_b:str,camada:str)->str needs {VideoWin,std.sys.Fs} {
+    if acao=="estado" {return ""}
+    if acao=="fechar" {revisao_fechar(mut r,mut s);return ""}
+    if acao!="mudancas" && acao!="alertas" && acao!="graves" && acao!="fora" && acao!="proximo" && acao!="anterior" && acao!="folha" {return "ação de revisão desconhecida"}
+    if s.total==0 || arquivo.is_empty() {return "abra um plano"}
+    if acao=="mudancas" {
+        let contra=if fonte_b.is_empty() {versao_vizinha(arquivo,false)} else {fonte_b.clone()}
+        if contra.is_empty() {return "sem versão anterior. Abra uma referência com Shift + arrastar"}
+        revisao_fechar(mut r,mut s)
+        r.origem="mudancas"
+        r.contra=contra
+        r.ini=s.ini
+        r.fim=s.fim
+        r.proc=revisao_iniciar("mudancas",arquivo,r.contra,r.ini,r.fim,camada,"")
+        if r.proc==0 {r.erro="não foi possível iniciar a comparação";return r.erro.clone()}
+        return ""
+    }
+    if acao=="alertas" || acao=="graves" || acao=="fora" || r.origem.is_empty() {
+        revisao_fechar(mut r,mut s)
+        r.origem=if acao=="graves" || acao=="fora" {acao.clone()} else {"alertas"}
+        r.ini=s.ini
+        r.fim=s.fim
+        revisao_medidas(mut r)
+        if acao=="alertas" || acao=="graves" || acao=="fora" {return ""}
+    }
+    if acao=="folha" && !r.folha.is_empty() {revisao_folha_fechar(mut r);return ""}
+    if r.proc!=0 {return "comparação em andamento"}
+    if !r.erro.is_empty() {return r.erro.clone()}
+    let n=r.trechos.len()
+    if n==0 {return "nenhum trecho encontrado"}
+    if acao=="proximo" || acao=="anterior" {
+        let k=if r.selecionado is .Some(k) {if acao=="anterior" {(k+n-1)%n} else {(k+1)%n}} else {if acao=="anterior" {n-1} else {0}}
+        return revisao_tocar(mut r,mut s,k)
+    }
+    if acao!="folha" {return "ação de revisão desconhecida"}
+    if meta.w<=0 || meta.h<=0 {return "o plano não tem imagem para a folha"}
+    let amostras=revisao_amostras(r,12)
+    if amostras.is_empty() {return "os alertas mudaram. Reabra a folha com F6"}
+    let quadros:Vec<str> = []
+    for a in amostras {quadros.push("${a.quadro}")}
+    r.folha_w=std.num.min(256,meta.w.to_u64())
+    r.folha_h=std.num.max(1,r.folha_w*meta.h.to_u64()/meta.w.to_u64())
+    if r.folha_h>4096 {return "formato alto demais para a folha"}
+    r.folha_pixels.resize_u8(amostras.len()*(1+r.folha_w*r.folha_h*4),0)
+    r.folha_lidos=0
+    r.folha_total=n
+    r.folha_parcial=revisao_parcial(r)
+    r.folha_proc=revisao_iniciar_folha(r,arquivo,camada,revisao_juntar(quadros,","),s.stops)
+    if r.folha_proc==0 {r.folha_pixels.clear();return "não foi possível iniciar a montagem"}
+    r.folha=move amostras
+    s.tocando=false
+    ""
+}
+
+priv fn revisao_tecla(k:u64,shift:bool)->str {
+    match k {115=>"mudancas",116=>if shift {"graves"} else {"alertas"},117=>"folha",74=>if shift {"anterior"} else {"proximo"},_=>""}
+}
+
+priv fn revisao_celula(r:Revisao,area:RetVisor,i:u64)->RetVisor {
+    let n=r.folha.len()
+    if n==0 {return RetVisor {x:0,y:0,w:0,h:0}}
+    let col=std.f64.ceil(std.f64.sqrt(n.to_f64())).to_u64()
+    let lin=(n+col-1)/col
+    let cw=(area.w-20)/col.to_i32()-8
+    let ch=(area.h-50)/lin.to_i32()-30
+    if cw<2 || ch<2 || r.folha_w==0 || r.folha_h==0 {return RetVisor {x:0,y:0,w:0,h:0}}
+    let escala=std.f64.min(cw.to_f64()/r.folha_w.to_f64(),ch.to_f64()/r.folha_h.to_f64())
+    let w=std.num.max(1,(r.folha_w.to_f64()*escala).to_i32())
+    let h=std.num.max(1,(r.folha_h.to_f64()*escala).to_i32())
+    let px=w+8
+    let py=h+30
+    let x=area.x+(area.w-px*col.to_i32())/2+4
+    let y=area.y+38+(area.h-48-py*lin.to_i32())/2+4
+    RetVisor {x:x+(i%col).to_i32()*px,y:y+(i/col).to_i32()*py,w:w,h:h+23}
+}
+
+priv fn revisao_clicar(mut r:Revisao,mut s:Estado,area:RetVisor,x:i32,y:i32)->str needs {VideoWin} {
+    if r.folha_proc!=0 || r.folha_erro {return ""}
+    for i in 0..r.folha.len() {
+        if !visor_dentro(revisao_celula(r,area,i),x,y) {continue}
+        let quadro=r.folha[i].quadro
+        for k in 0..r.trechos.len() {
+            let (a,b)=r.trechos[k]
+            if quadro>=a && quadro<=b {return revisao_tocar(mut r,mut s,k)}
+        }
+        return "os alertas mudaram. Reabra a folha com F6"
+    }
+    ""
+}
+
+priv fn revisao_pintar(j:u64,s:Estado,r:Revisao,seq:[str],w:i32,h:i32,foto:bool,destino:u64,sobre:SobreVisor)->Pintura needs {Win,BarraWin} {
+    let d=Win.dc(j)
+    let dc=Win.memoria(d)
+    let obj=Win.bitmap(d,w,h)
+    let ant=Win.escolher(dc,obj)
+    Win.filtro(dc,4)
+    fundo(dc,w,h)
+    let area=visor_area(w,h,s.cinema,s.scopes)
+    let parcial=if r.folha_parcial {"  ·  QC parcial"} else {""}
+    let titulo="Trechos   ${r.folha.len()} / ${r.folha_total}$parcial"
+    let fonte=barra_fonte("Segoe UI",14)
+    let fonte_ant=BarraWin.selecionar(dc,fonte)
+    let _=BarraWin.fundo(dc,1)
+    barra_texto(dc,titulo,BARRA_FORTE,14,area.y+3,w-28,30,0)
+    barra_texto(dc,if w>=520 {"Clique para repetir   ·   Esc para voltar"} else {"Esc"},BARRA_FRACO,14,area.y+3,w-28,30,2)
+    if r.folha_proc!=0 || r.folha_erro {
+        barra_texto(dc,if r.folha_erro {"Falha na montagem da folha"} else {"Montando folha…"},BARRA_FORTE,12,area.y+area.h/2,w-24,30,1)
+    } else {
+        let bytes=r.folha_w*r.folha_h*4
+        for k in 0..r.folha.len() {
+            let c=revisao_celula(r,area,k)
+            if c.w<=0 {break}
+            let idx=(bytes+1)*k
+            let falha=r.folha_pixels[idx]==0
+            let a=r.folha[k]
+            let ih=c.h-23
+            let escala=std.f64.min(c.w.to_f64()/r.folha_w.to_f64(),ih.to_f64()/r.folha_h.to_f64())
+            let sw=std.num.max(1,(r.folha_w.to_f64()*escala).to_i32())
+            let sh=std.num.max(1,(r.folha_h.to_f64()*escala).to_i32())
+            barra_ret(dc,0x232323,c.x,c.y,c.w,c.h)
+            if falha {barra_texto(dc,"Quadro ilegível",BARRA_AMBAR,c.x,c.y,c.w,ih,1)}
+            else {let _=imagem(dc,r.folha_pixels.view_of()[idx+1..idx+1+bytes],c.x+(c.w-sw)/2,c.y+(ih-sh)/2,sw,sh,r.folha_w.to_i32(),r.folha_h.to_i32())}
+            let i=revisao_numero(seq,a.ini)
+            let f=revisao_numero(seq,a.fim)
+            let rotulo=if i==f {"$i"} else {"$i – $f"}
+            barra_ret(dc,if a.grave || falha {0x5262fa} else {BARRA_AMBAR},c.x,c.y+ih,3,23)
+            barra_texto(dc,"$rotulo   ${a.motivo}",BARRA_FORTE,c.x+8,c.y+ih,c.w-10,23,0)
+        }
+    }
+    if sobre.menu.aberto {menu_pintar(dc,sobre.menu,area,sobre.itens,s.idioma_en)}
+    let _=if foto {0} else {Win.copiar(if destino!=0 {destino} else {d},0,0,w,h,dc,0,0,0x00cc0020)}
+    if fonte_ant!=0 {let _=BarraWin.selecionar(dc,fonte_ant)}
+    let _=BarraWin.apagar(fonte)
+    Win.escolher(dc,ant)
+    let raw:Vec<u8> = []
+    if foto {
+        raw.resize_u8(w.to_u64()*h.to_u64()*4,0)
+        let _=Win.bits(dc,obj,0,h.to_u32(),mut raw,cabecalho(w,h),0)
+    }
+    Win.apagar(obj)
+    Win.limpar(dc)
+    Win.liberar(j,d)
+    Pintura {raw:move raw,apresentou:!foto}
+}
+
+test "revisao agrupa um quadro limpo e navega com contexto sem alterar in e out" {
+    let r=revisao_nova()
+    let s=novo()
+    r.origem="alertas"
+    r.ini=4
+    r.fim=25
+    s.ini=4
+    s.fim=25
+    s.fps=24.0
+    r.alertas.push(RevisaoAlerta {quadro:8,tipo:"preto",grave:false,motivo:"preto"})
+    r.alertas.push(RevisaoAlerta {quadro:10,tipo:"ilegivel",grave:true,motivo:"falha"})
+    r.alertas.push(RevisaoAlerta {quadro:24,tipo:"preto",grave:false,motivo:"preto"})
+    revisao_atualizar_trechos(mut r)
+    assert r.trechos.len()==2 && r.trechos[0].0==8 && r.trechos[0].1==10
+    assert revisao_amostras(r,1)[0].quadro==10
+    provide { VideoWin } {assert revisao_tocar(mut r,mut s,1)==""}
+    assert r.repetir is .Some((18,25))
+    assert s.quadro==18 && s.ini==4 && s.fim==25
+    assert revisao_tecla(116,true)=="graves" && revisao_tecla(74,true)=="anterior"
+}
+
+priv fn revisao_reduzir(p:[u8],sw:u64,sh:u64,w:u64,h:u64)->Vec<u8> {
+    let out:Vec<u8> = Vec.filled(w*h*4,255)
+    let grade=std.num.min(3,std.num.max(1,sw/w))
+    for y in 0..h {
+        for x in 0..w {
+            let dst=(y*w+x)*4
+            for c in 0..3 {
+                let soma:u64=0
+                for dy in 0..grade {
+                    let yy=((y*grade+dy)*2+1)*sh/(h*grade*2)
+                    for dx in 0..grade {
+                        let xx=((x*grade+dx)*2+1)*sw/(w*grade*2)
+                        soma+=p[(yy*sw+xx)*4+c].to_u64()
+                    }
+                }
+                out[dst+c]=((soma+grade*grade/2)/(grade*grade)).to_u8()
+            }
+        }
+    }
+    move out
+}
+
+priv fn revisao_tipo_mcp(tipo:str)->str {
+    match tipo {
+        "preto"=>"Preto","nao_finito"=>"NaoFinito","negativo"=>"Negativo","acima"=>"Acima",
+        "premult"=>"Premult","banding"=>"Banding","ilegivel"=>"Ilegivel","bbox_fora"=>"BboxFora",
+        "borda_esticada"=>"BordaEsticada","salto"=>"Salto","repetido"=>"Repetido",
+        "fora_do_pedido"=>"ForaDoPedido",_=>tipo.clone()
+    }
+}
+
+// Keep the QC scan complete while leaving headroom for two live UHD streams.
+// Priority is local to this player's QC worker. On pause it runs freely again.
+priv fn revisao_pausa_qc(info:VideoInfo)->u32 {
+    if info.planar709 && info.hw_codec==2 {0} else if info.hw_codec==3 {36} else {125}
+}
+
+priv fn revisao_ceder(info:VideoInfo,tocando:bool,comparando:bool)->bool {
+    tocando && comparando && (info.hw_codec==2 || info.hw_codec==3) && info.w>=3840 && info.h>=2160 && !info.imagem
+}
+
+test "QC de vídeo cede leitura durante comparação UHD e volta ao pausar" {
+    let m=VideoInfo {w:3840,h:2160,fps:30.0,total:900,hw_codec:2}
+    assert revisao_ceder(m,true,true)
+    assert !revisao_ceder(m,false,true) && !revisao_ceder(m,true,false)
+    m.w=1920
+    assert !revisao_ceder(m,true,true)
+    m.w=3840;m.hw_codec=3
+    assert revisao_ceder(m,true,true) && !revisao_ceder(m,false,true)
+    assert revisao_pausa_qc(m)==36
+    m.hw_codec=1
+    assert !revisao_ceder(m,true,true)
+}
+
+priv extern service RevisaoWin {
+    fn classe(processo:u64)->u32 = "GetPriorityClass"
+    fn prioridade(processo:u64,classe:u32)->i32 = "SetPriorityClass"
+}
+
+priv fn revisao_exr_qc(arquivo:str,ini:u64,fim:u64,camada:str)->u8 needs {VideoWin,McpWin,RevisaoWin,std.sys.Fs} {
+    let script=revisao_exr_script()
+    if script.is_empty() {return 2}
+    let seq=serie(arquivo)
+    let total=if seq.is_empty() {1} else {seq.len()}
+    if fim>=total {return 2}
+    let i=ini
+    while i<=fim {
+        let lote=i
+        let desde=if lote>ini {lote-1} else {lote}
+        let args:Vec<str> = ["-B","-X","utf8",script.clone(),camada.clone(),if desde==i {"0"} else {"1"}]
+        let usados:u64=0
+        for k in desde..(fim+1) {
+            let caminho=if seq.is_empty() {arquivo.clone()} else {seq[k].clone()}
+            let custo=caminho.len()*2+2
+            if k>lote && (k-lote>=48 || usados+custo>16000) {break}
+            args.push(caminho)
+            usados+=custo
+            if k>=lote {i=k+1}
+        }
+        if !revisao_exr_saida(args) {return 1}
+    }
+    0
+}
+
+priv fn revisao_qc_iniciar(mut r:Revisao,arquivo:str,total:u64,camada:str) needs {VideoWin} {
+    fechar_video(r.qc)
+    r.qc=0
+    r.qc_linha.clear()
+    r.qc_descartar=false
+    r.qc_temporal=!video_is_exr(arquivo)
+    r.medidas.clear()
+    r.alertas.clear()
+    r.fonte_total=total
+    r.qc_erro=""
+    r.qc_enviado=0
+    if total>0 {
+        r.qc=revisao_iniciar("qc",arquivo,"",0,total-1,camada,if r.qc_temporal {"tempo1"} else {""})
+        if r.qc==0 {r.qc_erro="não foi possível iniciar a varredura QC"}
+    }
+}
+
+priv fn revisao_exr_pares(pa:str,pb:str,ini:u64,fim:u64,camada:str)->u8 needs {VideoWin,McpWin,RevisaoWin,std.sys.Fs} {
+    let script=revisao_exr_script()
+    if script.is_empty() {return 2}
+    let a=serie(pa)
+    let b=serie(pb)
+    let ta=if a.is_empty() {1} else {a.len()}
+    let tb=if b.is_empty() {1} else {b.len()}
+    if fim>=ta {return 2}
+    let i=ini
+    while i<=fim {
+        let comeco=i
+        let usados:u64=0
+        let args:Vec<str> = ["-B","-X","utf8",script.clone(),"comparar",camada.clone()]
+        while i<=fim && i-comeco<24 {
+            let k=comparacao_indice(a,b,ta,tb,i)
+            let p1=if a.is_empty() {pa.clone()} else {a[i].clone()}
+            let p2=if b.is_empty() {pb.clone()} else {b[k].clone()}
+            let custo=(p1.len()+p2.len())*2+4
+            if i>comeco && usados+custo>16000 {break}
+            args.push(p1)
+            args.push(p2)
+            usados+=custo
+            i+=1
+        }
+        if !revisao_exr_saida(args) {return 1}
+    }
+    0
+}
+
+priv fn revisao_exr_script()->str needs {VideoWin} {
+    let ponte=fila_ponte_path()
+    if ponte.is_empty() {""} else {"${ponte[0..ponte.len()-8]}revisao.py"}
+}
+
+priv fn revisao_exr_saida(args:Vec<str>)->bool needs {VideoWin,McpWin,RevisaoWin} {
+    let h=video_spawn("python.exe",args)
+    if h==0 {return false}
+    let _=RevisaoWin.prioridade(h>>32,16384)
+    defer fechar_video(h)
+    let buf:Vec<u8> = Vec.filled(16384,0)
+    while true {
+        let n=video_read(h,mut buf)
+        if n==0 {break}
+        if !mcp_escrever(buf.view_of()[0..n]) {return false}
+    }
+    fila_exit_ok(h)
+}
+
+priv fn revisao_iniciar_folha(r:Revisao,arquivo:str,camada:str,quadros:str,stops:f64)->u64 needs {VideoWin} {
+    let exe=revisao_exe()
+    if exe.is_empty() {return 0}
+    let cor=r.cor
+    video_spawn(exe,["--revisao-worker","folha",arquivo.clone(),"","${r.ini}","${r.fim}",camada.clone(),quadros.clone(),
+        "$stops",if cor.desligada {"1"} else {"0"},cor.config.clone(),cor.entrada.clone(),cor.display.clone(),cor.view.clone(),cor.look.clone()])
+}
+
+priv fn revisao_rodape(dc:u64,r:Revisao,total:u64,w:i32,h:i32) needs {BarraWin} {
+    let a=184
+    let b=w-75
+    if total<=1 || b<=a {return}
+    let y=h-16
+    let ultimo_x=a-1
+    let grave=false
+    for item in r.alertas {
+        let x=barra_x_quadro(item.quadro,total,a,b)
+        if x!=ultimo_x {grave=false}
+        if x!=ultimo_x || item.grave && !grave {
+            barra_ret(dc,if item.grave {0x5262fa} else {BARRA_AMBAR},x,y-12,2,5)
+        }
+        grave=grave || item.grave
+        ultimo_x=x
+    }
+    for item in r.fora {
+        if analise_pedido_alerta(item.1) && item.0<total {
+            let x=barra_x_quadro(item.0,total,a,b)
+            barra_ret(dc,BARRA_AMBAR,x,y-15,2,3)
+        }
+    }
+    for k in 0..r.trechos.len() {
+        let (i,f)=r.trechos[k]
+        let x=a+((b-a).to_f64()*i.to_f64()/total.to_f64()).to_i32()
+        let fim=a+((b-a).to_f64()*(f+1).to_f64()/total.to_f64()).to_i32()
+        barra_ret(dc,if r.selecionado is .Some(j) && j==k {BARRA_FORTE} else {BARRA_AMBAR},x,y+4,std.num.max(2,fim-x),3)
+    }
+    if r.repetir is .Some((i,f)) {
+        let x=barra_x_quadro(i,total,a,b)
+        let fim=barra_x_quadro(f,total,a,b)
+        barra_ret(dc,BARRA_FORTE,x,y-6,1,11)
+        barra_ret(dc,BARRA_FORTE,fim,y-6,1,11)
+    }
+}
+
+priv fn revisao_copiar_cor(c:ExrCor)->ExrCor {
+    ExrCor {desligada:c.desligada,config:c.config.clone(),entrada:c.entrada.clone(),
+        display:c.display.clone(),view:c.view.clone(),look:c.look.clone()}
+}

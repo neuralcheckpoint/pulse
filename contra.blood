@@ -1,0 +1,170 @@
+namespace motor
+
+priv struct ContraFoto { caminho:str="", w:i32=0, h:i32=0, pixels:Vec<u8>=[] }
+priv struct Contra {
+    ligado:bool=true, cortina:bool=false, corte:f64=0.5, arrasto:bool=false,
+    first:ContraFoto=ContraFoto {}, last:ContraFoto=ContraFoto {},
+}
+
+priv fn contra_ordem(soltos:Vec<str>)->Vec<str> {
+    let caminhos:Vec<str>=[]
+    for p in soltos {if !p.is_empty() {caminhos.push(p.clone())}}
+    caminhos.sort_by {a,b=>std.text.cmp(a,b)}
+    move caminhos
+}
+
+priv fn contra_destino(path:str,i:u64)->u64 {
+    let t=std.text.ascii_lower_str(path)
+    let nome=std.path.file_name_view_in(.Windows,t) ?? ""
+    if i==1 || nome.contains("last") {2} else {1}
+}
+
+priv fn contra_soltar(mut c:Contra,soltos:Vec<str>)->str needs {VideoWin} {
+    let paths=contra_ordem(soltos)
+    let aviso=""
+    for i in 0..std.num.min(paths.len(),2) {
+        let path=paths[i]
+        let meta=video_metadata(video_probe(path,false),false).info
+        if !meta.imagem || video_is_exr(path) || meta.w<=0 || meta.h<=0 || meta.w.to_u64()*meta.h.to_u64()>67108864 {
+            aviso="Referência inválida: $path"
+            continue
+        }
+        let pix:Vec<u8>=Vec.filled(meta.w.to_u64()*meta.h.to_u64()*4,0)
+        let pipe=iniciar_video(path,0,meta.fps,meta)
+        let ok=ler_video(pipe,mut pix)
+        fechar_video(pipe)
+        if !ok {aviso="Não foi possível ler a referência: $path";continue}
+        let foto=ContraFoto {caminho:path.clone(),w:meta.w,h:meta.h,pixels:move pix}
+        if contra_destino(path,i)==2 {c.last=move foto} else {c.first=move foto}
+        c.ligado=true
+    }
+    aviso
+}
+
+priv fn contra_tecla(mut c:Contra,shift:bool) {
+    if shift {c.cortina=!c.cortina} else {c.ligado=!c.ligado}
+    c.arrasto=false
+}
+
+priv fn contra_quad(c:Contra,q:u64,total:u64)->u64 {
+    if !c.ligado || total==0 {return 0}
+    if q==total-1 && !c.last.pixels.is_empty() {return 2}
+    if q==0 && !c.first.pixels.is_empty() {return 1}
+    0
+}
+
+priv fn contra_corte(c:Contra,area:RetVisor,r:RetVisor)->i32 {
+    std.num.min(area.x+area.w,std.num.max(area.x,r.x+std.f64.round(c.corte*r.w.to_f64()).to_i32()))
+}
+
+priv fn contra_mouse(mut c:Contra,q:u64,total:u64,area:RetVisor,r:RetVisor,id:u64,flags:u64,x:i32,y:i32)->bool {
+    if !c.cortina || contra_quad(c,q,total)==0 {
+        c.arrasto=false
+        return false
+    }
+    if id==514 || id==533 || (id==512 && flags&1==0) {
+        let estava=c.arrasto
+        c.arrasto=false
+        return estava
+    }
+    if id==513 {
+        c.arrasto=visor_dentro(area,x,y) && std.num.max(x-contra_corte(c,area,r),contra_corte(c,area,r)-x)<=6
+    }
+    if c.arrasto && r.w>0 && (id==512 || id==513) {
+        c.corte=std.f64.clamp((x-r.x).to_f64()/r.w.to_f64(),0.0,1.0)
+        return true
+    }
+    false
+}
+
+priv fn contra_alpha(dc:u64,a:ContraFoto,r:RetVisor)->bool needs {Win} {
+    let src=Win.memoria(dc)
+    if src==0 {return false}
+    defer Win.limpar(src)
+    let bmp=Win.bitmap(dc,a.w,a.h)
+    if bmp==0 {return false}
+    defer Win.apagar(bmp)
+    let antigo=Win.escolher(src,bmp)
+    if antigo==0 || antigo==std.u64.MAX {return false}
+    defer Win.escolher(src,antigo)
+    if !imagem(src,a.pixels,0,0,a.w,a.h,a.w,a.h) {return false}
+    Win.sombra(dc,r.x,r.y,r.w,r.h,src,0,0,a.w,a.h,128*65536)!=0
+}
+
+priv fn contra_pintar(dc:u64,c:Contra,q:u64,total:u64,area:RetVisor,r:RetVisor) needs {Win,BarraWin} {
+    let lado=contra_quad(c,q,total)
+    if lado==0 || r.w<=0 || r.h<=0 {return}
+    let foto=if lado==1 {c.first} else {c.last}
+    let clip=BarraWin.salvar(dc)
+    if clip==0 {return}
+    Win.limitar(dc,area.x,area.y,area.x+area.w,area.y+area.h)
+    if c.cortina {
+        let corte=contra_corte(c,area,r)
+        let recorte=BarraWin.salvar(dc)
+        if recorte!=0 {
+            Win.limitar(dc,corte,area.y,area.x+area.w,area.y+area.h)
+            imagem(dc,foto.pixels,r.x,r.y,r.w,r.h,foto.w,foto.h)
+            BarraWin.restaurar(dc,recorte)
+        }
+        barra_ret(dc,BARRA_AMBAR,corte,area.y,1,area.h)
+    } else {contra_alpha(dc,foto,r)}
+    let nome=if lado==1 {"contra o first"} else {"contra o last"}
+    visor_placa(dc,nome,BARRA_AMBAR,area.x+16,area.y+area.h-30,false)
+    let _=BarraWin.restaurar(dc,clip)
+}
+
+test "Ctrl+drop usa a ordem de arquivo e last no nome, primeiro e último só nos extremos" {
+    let paths=contra_ordem(["G:/z/last.png","G:/a/first.png","G:/z/zzz.png"])
+    assert contra_destino(paths[0],0)==1
+    assert contra_destino(paths[1],1)==2
+    assert contra_destino("G:/LAST/first.png",0)==1
+    assert contra_destino("G:/Last_Final.png",0)==2
+    let c=Contra {first:ContraFoto {pixels:[0,0,0,255]},last:ContraFoto {pixels:[0,0,0,255]}}
+    assert contra_quad(c,0,3)==1 && contra_quad(c,1,3)==0 && contra_quad(c,2,3)==2
+    assert contra_quad(c,0,1)==2
+    contra_tecla(mut c,false)
+    assert contra_quad(c,0,3)==0
+    contra_tecla(mut c,true)
+    assert c.cortina && !c.ligado
+    contra_tecla(mut c,false)
+    assert contra_quad(c,2,3)==2
+    let r=RetVisor {x:10,y:0,w:100,h:50}
+    assert contra_mouse(mut c,2,3,r,r,513,1,60,10)
+    assert contra_mouse(mut c,2,3,r,r,512,1,90,10)
+    assert contra_corte(c,r,r)==90
+    assert contra_mouse(mut c,2,3,r,r,514,0,90,10)
+    assert !c.arrasto
+}
+
+test "GDI oculto mescla referência a 50% e limita a cortina ao lado direito" {
+    provide {Win,BarraWin} {
+        let tela=Win.dc(0)
+        assert tela!=0
+        defer Win.liberar(0,tela)
+        let dc=Win.memoria(tela)
+        assert dc!=0
+        defer Win.limpar(dc)
+        let bmp=Win.bitmap(tela,128,96)
+        assert bmp!=0
+        defer Win.apagar(bmp)
+        let antigo=Win.escolher(dc,bmp)
+        defer Win.escolher(dc,antigo)
+        let base:Vec<u8>=[0,0,200,255]
+        let foto=ContraFoto {w:1,h:1,pixels:[200,0,0,255]}
+        let c=Contra {first:move foto}
+        let r=RetVisor {x:0,y:0,w:128,h:96}
+        assert imagem(dc,base,0,0,128,96,1,1)
+        contra_pintar(dc,c,0,2,r,r)
+        let mistura=Win.ler_pixel(dc,32,48)
+        assert (mistura&255)>=99 && (mistura&255)<=101
+        assert ((mistura>>16)&255)>=99 && ((mistura>>16)&255)<=101
+        contra_tecla(mut c,true)
+        assert imagem(dc,base,0,0,128,96,1,1)
+        contra_pintar(dc,c,0,2,r,r)
+        assert Win.ler_pixel(dc,32,48)==200
+        assert Win.ler_pixel(dc,96,48)==200*65536
+        assert Win.ler_pixel(dc,64,48)==BARRA_AMBAR
+    }
+}
+
+

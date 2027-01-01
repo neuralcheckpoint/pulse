@@ -1,0 +1,268 @@
+namespace motor
+
+priv extern service PacoteWin {
+    fn temporaria(n:u32,@ptr mut pasta:[u16])->u32 = "GetTempPathW"
+    fn criar(@ptr pasta:[u16],seguranca:u64)->i32 = "CreateDirectoryW"
+    fn retirar(@ptr pasta:[u16])->i32 = "RemoveDirectoryW"
+}
+
+@derive(Copy, std.Json)
+priv struct PacoteIntervalo {primeiro:u64,ultimo:u64,quadros:u64}
+@derive(std.Json)
+priv struct PacoteArquivos {folha:str,mascara:Option<str>,recorte_1x1:str}
+@derive(Copy, std.Json)
+priv struct PacoteCaixa {x:u64,y:u64,r:u64,t:u64}
+@derive(std.Json)
+priv struct PacoteDocumento {
+    preset:str, shot:str, versao:Option<str>, arquivo:str, quadro_atual:u64,
+    intervalo:PacoteIntervalo, camada:str, exposicao:f64, ocio:CorSalva,
+    marcadores:Vec<Marcacao>, quadros_folha:Vec<u64>, arquivos:PacoteArquivos,
+    caixa_nuke:Option<PacoteCaixa>,
+}
+
+priv fn pacote_temp()->str needs {PacoteWin} {
+    let unidades:Vec<u16> = Vec.filled(32768,0)
+    let n=PacoteWin.temporaria(32768,mut unidades).to_u64()
+    if n==0 || n>=unidades.len() {return ""}
+    std.sys.utf16_slice_to_utf8(unidades.view_of()[0..n]) ?? ""
+}
+
+priv fn pacote_pasta(raiz:str)->str needs {PacoteWin,std.sys.Fs} {
+    let (pid,nonce)=std.sys.Fs.temp_seed(raiz)
+    for i in 0u64..32 {
+        let pasta=std.path.join_in(.Windows,raiz,"Pulse-agente-$pid-$nonce-$i")
+        if PacoteWin.criar(std.sys.utf8_to_utf16_nul(pasta),0)!=0 {return pasta}
+        if !(std.sys.Fs.exists(pasta) ?? false) {return ""}
+    }
+    ""
+}
+
+priv fn pacote_escrever(path:str,bytes:Vec<u8>)->bool needs {std.sys.Fs} {
+    if bytes.is_empty() {return false}
+    try {std.sys.Fs.write(path,bytes)?;true} catch {std.sys.IoError {..} => false}
+}
+
+// Session points use bottom-left origin. Accumulate signed edge crossings per scanline.
+priv fn pacote_laco(mut mascara:[u8],pontos:Vec<Vec<f64>>,w:u64,h:u64) {
+    if pontos.len()<3 {return}
+    for p in pontos {
+        if p.len()!=2 || !std.f64.is_finite(p[0]) || !std.f64.is_finite(p[1]) ||
+           std.f64.abs(p[0])>w.to_f64()*8.0 || std.f64.abs(p[1])>h.to_f64()*8.0 {return}
+    }
+    let passo=w+1
+    let eventos:Vec<i32>=Vec.filled(passo*h,0)
+    let inicio=h
+    let fim=0u64
+    for i in 0..pontos.len() {
+        let a=pontos[i]
+        let b=pontos[(i+1)%pontos.len()]
+        let ay=h.to_f64()-1.0-a[1]
+        let by=h.to_f64()-1.0-b[1]
+        let de=std.f64.clamp(std.f64.ceil(std.num.min(ay,by)-0.5),0.0,h.to_f64()).to_u64()
+        let ate=std.f64.clamp(std.f64.ceil(std.num.max(ay,by)-0.5),0.0,h.to_f64()).to_u64()
+        inicio=std.num.min(inicio,de)
+        fim=std.num.max(fim,ate)
+        for y in de..ate {
+            let x=a[0]+(y.to_f64()+0.5-ay)/(by-ay)*(b[0]-a[0])
+            let px=std.f64.clamp(std.f64.ceil(x-0.5),0.0,w.to_f64()).to_u64()
+            eventos[y*passo+px]+=if ay<by {1} else {-1}
+        }
+    }
+    for y in inicio..fim {
+        let voltas=0i32
+        for x in 0..w {
+            voltas+=eventos[y*passo+x]
+            if voltas!=0 {mascara[y*w+x]=255}
+        }
+    }
+}
+
+priv fn pacote_mascara(doc:Sessao,primeiro:u64,ultimo:u64,w:u64,h:u64)->Vec<u8> {
+    let m:Vec<u8>=Vec.filled(w*h,0)
+    for desenho in doc.anotacoes {
+        if desenho.quadro>=primeiro && desenho.quadro<=ultimo {
+            for pontos in desenho.tracos {pacote_laco(mut m,pontos,w,h)}
+        }
+    }
+    for risco in doc.anotacoes_trecho {
+        if risco.ini<=ultimo && risco.fim>=primeiro {pacote_laco(mut m,risco.pontos,w,h)}
+    }
+    m
+}
+
+priv fn pacote_caixa(m:[u8],w:u64,h:u64)->Option<PacoteCaixa> {
+    let x0=w
+    let y0=h
+    let x1=0u64
+    let y1=0u64
+    for i in 0..m.len {
+        if m[i]==0 {continue}
+        x0=std.num.min(x0,i%w)
+        y0=std.num.min(y0,i/w)
+        x1=std.num.max(x1,i%w+1)
+        y1=std.num.max(y1,i/w+1)
+    }
+    if x0==w {.None} else {.Some(PacoteCaixa {x:x0,y:h-y1,r:x1,t:h-y0})}
+}
+
+priv fn pacote_amostra(ini:u64,fim:u64,i:u64,n:u64)->u64 {
+    if n<2 {return ini}
+    let passo=(fim-ini)/(n-1)
+    let resto=(fim-ini)%(n-1)
+    ini+i*passo+(i*resto+(n-1)/2)/(n-1)
+}
+
+priv fn pacote_decodificar(arquivo:str,seq:Vec<str>,inf:VideoInfo,q:u64,
+    camada:str,stops:f64,cor:ExrCor,mix:str,mut pixels:[u8])->bool needs {VideoWin} {
+    let exr=video_is_exr(arquivo)
+    let stream=if exr {
+        let fonte=if seq.is_empty() {arquivo.clone()} else {seq[q].clone()}
+        let (h,_fim)=exr_iniciar_mix(fonte,[],0,inf,camada,stops,cor,mix)
+        h
+    } else {iniciar_video(arquivo,q,inf.fps,inf)}
+    let ok=ler_video(stream,mut pixels)
+    fechar_video(stream)
+    if ok && !exr && stops!=0.0 {colorir_quadro(mut pixels,inf.w,inf.h,0,stops,0)}
+    ok
+}
+
+priv fn pacote_recorte(pix:[u8],w:u64,h:u64,caixa:Option<PacoteCaixa>)->Vec<u8> {
+    let cw=std.num.min(512,w)
+    let ch=std.num.min(512,h)
+    let (cx,cy)=if caixa is .Some(c) {((c.x+c.r)/2,h-(c.y+c.t)/2)} else {(w/2,h/2)}
+    let x0=std.num.min(w-cw,std.num.max(cx,cw/2)-cw/2)
+    let y0=std.num.min(h-ch,std.num.max(cy,ch/2)-ch/2)
+    let out:Vec<u8>=Vec.filled(cw*ch*4,0)
+    for y in 0..ch {
+        let de=((y+y0)*w+x0)*4
+        let ate=y*cw*4
+        let _=std.slice.copy_from(mut out[ate..ate+cw*4],pix[de..de+cw*4])
+    }
+    png(out,cw.to_i32(),ch.to_i32())
+}
+
+priv fn pacote_gravar(pasta:str,folha:Vec<u8>,recorte:Vec<u8>,mascara:Vec<u8>,doc:PacoteDocumento)->bool
+    needs {PacoteWin,std.sys.Fs} {
+    let pfolha=doc.arquivos.folha.clone()
+    let precorte=doc.arquivos.recorte_1x1.clone()
+    let pmascara=std.path.join_in(.Windows,pasta,"mascara.png")
+    let pjson=std.path.join_in(.Windows,pasta,"pacote.json")
+    let ok=pacote_escrever(pfolha,folha) && pacote_escrever(precorte,recorte) &&
+        (mascara.is_empty() || pacote_escrever(pmascara,mascara))
+    if ok {
+        let json=std.json.encode_pretty(doc)
+        let gravado=try {std.sys.Fs.write_atomic(pjson,json)?;true} catch {std.sys.IoError {..} => false}
+        if gravado {return true}
+    }
+    for path in [pfolha,precorte,pmascara,pjson] {
+        let _=std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) ?? ()
+    }
+    let _=PacoteWin.retirar(std.sys.utf8_to_utf16_nul(pasta))
+    false
+}
+
+priv fn menu_preset(item:u64)->str {
+    if item<MENU_PRESET || item>MENU_PRESET+3 {return ""}
+    match item-MENU_PRESET {
+        0=>"livre", 1=>"corrigir_borda", 2=>"refazer_regiao", _=>"checar_flicker",
+    }
+}
+
+test "Os quatro presets do menu usam os identificadores da automação" {
+    assert menu_preset(0)=="" && menu_preset(MENU_PRESET+4)==""
+    assert menu_preset(MENU_PRESET)=="livre"
+    assert menu_preset(MENU_PRESET+1)=="corrigir_borda"
+    assert menu_preset(MENU_PRESET+2)=="refazer_regiao"
+    assert menu_preset(MENU_PRESET+3)=="checar_flicker"
+}
+
+priv fn pacote_agente_preset(arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Estado,doc:Sessao,camada:str,cor:ExrCor,
+    mix:str,raiz:str,preset:str)->Option<(str,str)> needs {PacoteWin,VideoWin,Win,std.sys.Fs} {
+    let total=if seq.is_empty() {inf.total} else {seq.len()}
+    if arquivo.is_empty() || inf.w<=0 || inf.h<=0 || s.quadro>=total || s.fim>=total || s.ini>s.fim {return .None}
+    let w=inf.w.to_u64()
+    let h=inf.h.to_u64()
+    if w*h>67108864 {return .None}
+    let n=std.num.min(12,s.fim-s.ini+1)
+    let colunas=std.num.min(n,4)
+    let linhas=(n+colunas-1)/colunas
+    let escala=std.num.min(1.0,320.0/std.num.max(w,h).to_f64())
+    let tw=std.num.max(1,(w.to_f64()*escala).to_u64())
+    let th=std.num.max(1,(h.to_f64()*escala).to_u64())
+    let fw=tw*colunas
+    let fh=th*linhas
+    let folha:Vec<u8>=Vec.filled(fw*fh*4,0)
+    let pixels:Vec<u8>=Vec.filled(w*h*4,0)
+    let quadros:Vec<u64>=[]
+    for i in 0..n {
+        let q=pacote_amostra(s.ini,s.fim,i,n)
+        if !pacote_decodificar(arquivo,seq,inf,q,camada,s.stops,cor,mix,mut pixels) {return .None}
+        quadros.push(fonte_numero(seq,q))
+        let dx=(i%colunas)*tw
+        let dy=(i/colunas)*th
+        for y in 0..th {
+            for x in 0..tw {
+                let de=((y*h/th)*w+x*w/tw)*4
+                let ate=((dy+y)*fw+dx+x)*4
+                let _=std.slice.copy_from(mut folha[ate..ate+4],pixels[de..de+4])
+            }
+        }
+        if i+1==n && q!=s.quadro {
+            if !pacote_decodificar(arquivo,seq,inf,s.quadro,camada,s.stops,cor,mix,mut pixels) {return .None}
+        }
+    }
+    let primeiro=fonte_numero(seq,s.ini)
+    let ultimo=fonte_numero(seq,s.fim)
+    let quadro_atual=fonte_numero(seq,s.quadro)
+    let m=pacote_mascara(doc,primeiro,ultimo,w,h)
+    let caixa=pacote_caixa(m,w,h)
+    let mascara=if caixa is .Some(_) {
+        let bgra:Vec<u8>=Vec.filled(w*h*4,255)
+        for i in 0..m.len() {
+            for c in 0u64..3 {bgra[i*4+c]=m[i]}
+        }
+        png(bgra,inf.w,inf.h)
+    } else {[]}
+    let fonte=caminho_inteiro(if seq.is_empty() {arquivo.clone()} else {seq[s.quadro].clone()})
+    let nome=std.path.file_name_view_in(.Windows,fonte) ?? ""
+    if nome.is_empty() {return .None}
+    let shot=foto_nome(fonte)
+    let v=versao_caminho(fonte)
+    let destino=if raiz.is_empty() {pacote_temp()} else {caminho_inteiro(raiz)}
+    if destino.is_empty() {return .None}
+    let pasta=pacote_pasta(destino)
+    if pasta.is_empty() {return .None}
+    let doc_pacote=PacoteDocumento {
+        preset:preset.clone(),shot:shot.clone(),versao:opcao_texto(v),arquivo:fonte,quadro_atual,
+        intervalo:PacoteIntervalo {primeiro,ultimo,quadros:s.fim-s.ini+1},camada:camada.clone(),exposicao:s.stops,
+        ocio:CorSalva {config:opcao_texto(cor.config),entrada:opcao_texto(cor.entrada),display:opcao_texto(cor.display),
+            view:opcao_texto(cor.view),look:opcao_texto(cor.look),desligada:cor.desligada},
+        marcadores:doc.marcadores.clone(),quadros_folha:move quadros,caixa_nuke:caixa,
+        arquivos:PacoteArquivos {
+            folha:std.path.join_in(.Windows,pasta,"folha.png"),
+            mascara:opcao_texto(if mascara.is_empty() {""} else {std.path.join_in(.Windows,pasta,"mascara.png")}),
+            recorte_1x1:std.path.join_in(.Windows,pasta,"recorte_1x1.png"),
+        },
+    }
+    let recorte=pacote_recorte(pixels,w,h,caixa)
+    let contato=png(folha,fw.to_i32(),fh.to_i32())
+    if !pacote_gravar(pasta,contato,recorte,mascara,doc_pacote) {return .None}
+    let texto="[Pulse:$preset] $shot q$quadro_atual ($primeiro-$ultimo) → $pasta"
+    .Some((move pasta,move texto))
+}
+
+test "Pacote amostra extremos e os quadros intermediarios" {
+    assert pacote_amostra(10,40,0,12)==10
+    assert pacote_amostra(10,40,11,12)==40
+    assert pacote_amostra(10,40,1,12)==13
+    assert pacote_amostra(3,3,0,1)==3
+}
+
+test "Pacote fecha tracado no intervalo e mantem coordenadas Nuke" {
+    let doc=Sessao {anotacoes:[Desenho {quadro:11,tracos:[[[2.0,2.0],[6.0,2.0],[6.0,6.0],[2.0,6.0]]]}]}
+    let m=pacote_mascara(doc,10,12,8,8)
+    let .Some(c)=pacote_caixa(m,8,8) else {assert false;return}
+    assert c.x==2 && c.r==6 && c.y==3 && c.t==7
+    assert m[1*8+2]==255 && m[4*8+5]==255 && m[5*8+5]==0
+    assert pacote_caixa(pacote_mascara(doc,12,12,8,8),8,8) is .None
+}

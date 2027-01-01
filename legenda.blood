@@ -1,0 +1,243 @@
+namespace motor
+
+pub struct LegendaItem {
+    pub ini: f64
+    pub fim: f64
+    pub texto: str
+}
+
+priv fn legenda_sem_bom(texto: str) -> str {
+    if texto.starts_with("\u{feff}") { texto[3..texto.len()].clone() } else { texto.clone() }
+}
+
+priv fn legenda_tempo(valor: str) -> f64 {
+    let partes = valor.trim().split(":")
+    if partes.len() != 3 { return -1.0 }
+    let h = std.num.parse_u64(partes[0]) ?? std.u64.MAX
+    let m = std.num.parse_u64(partes[1]) ?? 60
+    let s = std.num.parse_f64(partes[2].replace(",", ".")) ?? -1.0
+    if h == std.u64.MAX || m >= 60 || s < 0.0 || s >= 60.0 || !std.f64.is_finite(s) { return -1.0 }
+    h.to_f64() * 3600.0 + m.to_f64() * 60.0 + s
+}
+
+priv fn legenda_limpar(texto: str, abre: u8, fecha: u8) -> str {
+    let corpo: Vec<u8> = []
+    let tag = false
+    for i in 0..texto.len() {
+        let b = texto.byte(i)
+        if b == abre { tag = true }
+        else if b == fecha && tag { tag = false }
+        else if !tag { corpo.push(b) }
+    }
+    let limpo = std.text.from_utf8_slice(corpo.view_of()) ?? ""
+    limpo.trim().clone()
+}
+
+priv fn legenda_add(mut itens: Vec<LegendaItem>, ini: f64, fim: f64, corpo: str) {
+    if ini >= 0.0 && fim >= ini && !corpo.is_empty() {
+        itens.push(LegendaItem { ini: ini, fim: fim, texto: corpo.clone() })
+    }
+}
+
+priv fn legenda_ordenar(mut itens: Vec<LegendaItem>) {
+    itens.sort_by { a, b =>
+        if a.ini < b.ini { .Less } else if a.ini > b.ini { .Greater } else { .Equal }
+    }
+}
+
+pub fn legenda_srt(texto: str) -> Vec<LegendaItem> {
+    let itens: Vec<LegendaItem> = []
+    let ini = -1.0
+    let fim = -1.0
+    let corpo = ""
+    let em_cue = false
+    for linha in texto.lines() {
+        let linha = linha.trim()
+        if linha.is_empty() {
+            legenda_add(mut itens, ini, fim, corpo)
+            ini = -1.0
+            fim = -1.0
+            corpo = ""
+            em_cue = false
+        } else if !em_cue {
+            let campos = linha.split("-->")
+            if campos.len() != 2 { continue }
+            ini = legenda_tempo(legenda_sem_bom(campos[0]))
+            let direita = campos[1].trim().replace("\t", " ").split(" ")
+            fim = legenda_tempo(direita[0])
+            em_cue = true
+        } else {
+            let texto_limpo = legenda_limpar(linha, '<', '>')
+            if !texto_limpo.is_empty() {
+                corpo = if corpo.is_empty() { texto_limpo.clone() } else { "${corpo}\n$texto_limpo" }
+            }
+        }
+    }
+    legenda_add(mut itens, ini, fim, corpo)
+    legenda_ordenar(mut itens)
+    itens
+}
+
+pub fn legenda_ass(texto: str) -> Vec<LegendaItem> {
+    let itens: Vec<LegendaItem> = []
+    for linha in texto.lines() {
+        let linha = legenda_sem_bom(linha.trim())
+        if !linha.starts_with("Dialogue:") { continue }
+        let conteudo = linha[9..linha.len()].clone()
+        let campos = conteudo.split(",")
+        if campos.len() < 10 { continue }
+        let ini = legenda_tempo(campos[1])
+        let fim = legenda_tempo(campos[2])
+        let corpo = campos[9].clone()
+        for i in 10..campos.len() {
+            let parte = campos[i]
+            corpo = "$corpo,$parte"
+        }
+        let limpo = legenda_limpar(corpo, '{', '}').replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        legenda_add(mut itens, ini, fim, limpo)
+    }
+    legenda_ordenar(mut itens)
+    itens
+}
+
+pub fn legenda_no_tempo(itens: [LegendaItem], tempo: f64) -> str {
+    for item in itens {
+        if item.ini > tempo { break }
+        if tempo >= item.ini && tempo <= item.fim { return item.texto.clone() }
+    }
+    ""
+}
+
+pub fn legenda_externa(video: str) -> str needs { std.sys.Fs } {
+    let ponto = video.len()
+    while ponto > 0 {
+        ponto -= 1
+        let c = video.byte(ponto)
+        if c == '/' || c == '\\' { return "" }
+        if c == '.' { break }
+    }
+    if ponto == 0 { return "" }
+    let base = video[0..ponto]
+    let sufixos: Vec<str> = ["srt", "ass", "pt.srt", "en.srt", "pt-br.srt"]
+    for sufixo in sufixos {
+        let path = "$base.$sufixo"
+        if arquivo_serie(path) { return move path }
+    }
+    ""
+}
+
+pub fn legenda_ler(path: str) -> Vec<LegendaItem> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let texto = std.sys.Fs.read_text(path)?
+    let nome = std.text.ascii_lower_str(path)
+    if nome.ends_with(".ass") || nome.ends_with(".ssa") { legenda_ass(texto) } else { legenda_srt(texto) }
+}
+
+pub struct LegendaJob {
+    handle: u64 = 0
+    limite: u64 = 0
+    dados: Vec<u8> = []
+    pub ativo: bool = false
+    pub erro: str = ""
+}
+
+pub fn legenda_job() -> LegendaJob {
+    LegendaJob {}
+}
+
+pub fn legenda_cancelar(mut job: LegendaJob) needs { VideoWin } {
+    if job.handle != 0 { video_stop(job.handle) }
+    job = legenda_job()
+}
+
+priv fn legenda_comando(mut job: LegendaJob, programa: str, args: Vec<str>) -> bool needs { VideoWin } {
+    legenda_cancelar(mut job)
+    job.handle = video_spawn(programa, args)
+    if job.handle == 0 {
+        job.erro = "Não foi possível iniciar o leitor de legendas."
+        return false
+    }
+    job.ativo = true
+    job.limite = VideoWin.relogio() + 10000
+    true
+}
+
+pub fn legenda_embutida_iniciar(mut job: LegendaJob, fonte: str, faixa: u64) -> bool needs { VideoWin } {
+    let args: Vec<str> = ["-v", "error", "-nostdin", "-protocol_whitelist", "file", "-i", fonte.clone(),
+        "-map", "0:s:$faixa", "-f", "srt", "pipe:1"]
+    legenda_comando(mut job, "ffmpeg.exe", args)
+}
+
+pub fn legenda_atualizar(mut job: LegendaJob) -> Option<str> needs { VideoWin } {
+    if !job.ativo { return .None }
+    let termino = video_saida(job.handle)
+    let bloco: Vec<u8> = Vec.filled(65536, 0)
+    let n = video_pipe_disponivel(job.handle, mut bloco)
+    job.dados.push_bytes(bloco.view_of()[0..n])
+    if job.dados.len() > 16777216 || VideoWin.relogio() >= job.limite {
+        legenda_cancelar(mut job)
+        job.erro = "Tempo ou tamanho máximo de legenda excedido."
+        return .None
+    }
+    if n != 0 { return .None }
+    let .Some(ok) = termino else { return .None }
+    let texto = std.text.from_utf8_slice(job.dados.view_of()) ?? ""
+    let resultado = texto.clone()
+    legenda_cancelar(mut job)
+    if !ok {
+        job.erro = "Falha ao ler a faixa de legendas. A faixa precisa ter texto e estar disponível."
+        return .None
+    }
+    .Some(move resultado)
+}
+
+test "SRT com BOM, linhas CRLF, tags, posição e Unicode" {
+    let itens = legenda_srt("\u{feff}1\r\n00:00:01,000 --> 00:00:03,250 X1:30\r\n<i>Olá</i> mundo\r\nLínea 2\r\n \r\n2\r\n00:00:05,000 --> 00:00:06,000\r\nOutro")
+    assert itens.len() == 2
+    assert legenda_no_tempo(itens.view_of(), 0.999) == ""
+    assert legenda_no_tempo(itens.view_of(), 3.25) == "Olá mundo\nLínea 2"
+    assert legenda_no_tempo(itens.view_of(), 5.2) == "Outro"
+}
+
+test "ASS com cue fora da ordem, overrides, vírgula e quebra de linha" {
+    let itens = legenda_ass("[Events]\nDialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,Depois\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\i1}Oi, você\\Nsegunda")
+    assert itens.len() == 2
+    assert legenda_no_tempo(itens.view_of(), 3.0) == "Oi, você\nsegunda"
+    assert legenda_no_tempo(itens.view_of(), 4.0) == "Depois"
+}
+
+test "Índices de legenda embutida preservam todas as faixas" {
+    let f=FaixasPlayer {}
+    faixas_rotulos(mut f,"{\"streams\":[{\"codec_type\":\"subtitle\",\"codec_name\":\"ass\",\"tags\":{\"language\":\"por\"}},{\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\"}]}")
+    let nomes=f.legendas
+    assert nomes.len() == 2
+    assert nomes[0] == "Legenda 1 (por)"
+    assert nomes[1] == "Legenda 2 (subrip)"
+}
+
+pub fn legenda_pintar(dc: u64, texto: str, w: i32, fundo: i32) needs { BarraWin } {
+    if texto.is_empty() || w < 80 || fundo < 64 { return }
+    let tamanho = std.num.max(16, std.num.min(28, w / 48))
+    let font = barra_fonte("Segoe UI", tamanho)
+    if font == 0 { return }
+    let estado = BarraWin.salvar(dc)
+    if estado == 0 {
+        let _ = BarraWin.apagar(font)
+        return
+    }
+    let _ = BarraWin.selecionar(dc, font)
+    let _ = BarraWin.fundo(dc, 1)
+    let dist = tamanho + 6
+    let linhas = texto.split("\n")
+    let total = std.num.min((fundo - 24).to_u64() / dist.to_u64(), linhas.len())
+    let y = fundo - 12 - total.to_i32() * dist
+    for i in 0..total {
+        let linha = linhas[i]
+        let largura = std.num.min(w - 24, barra_medir(dc, linha) + 20)
+        let x = (w - largura) / 2
+        let top = y + i.to_i32() * dist
+        barra_ret(dc, 0x161616, x, top, largura, dist)
+        barra_texto(dc, linha, 0xffffff, x + 8, top, largura - 16, dist, 1)
+    }
+    let _ = BarraWin.restaurar(dc, estado)
+    let _ = BarraWin.apagar(font)
+}

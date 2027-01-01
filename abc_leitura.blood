@@ -1,0 +1,224 @@
+namespace motor
+
+priv const ABC_DATA: u64 = 0x8000000000000000
+priv const ABC_CAP: u64 = 200000
+@derive(Copy)
+priv struct AbcFaixa { ini:u64, fim:u64 }
+priv struct AbcProp {
+    nome:str, bloco:u64, tipo:u64, pod:u64, largura:u64,
+    total:u64, primeiro:u64, ultimo:u64,
+}
+priv struct AbcObjeto {
+    nome:str, pai:u64, ops:AbcProp, vals:AbcProp, herda:AbcProp,
+    pontos:AbcProp, indices:AbcProp, contagens:AbcProp, camera:AbcProp,
+}
+priv struct AbcArquivo {
+    dados:Vec<u8>, objetos:Vec<AbcObjeto>, total:u64, fps:f64,
+}
+
+priv fn abc_le(d:[u8], pos:u64, n:u64)->u64 {
+    let v:u64 = 0
+    for k in 0..n {v |= d[pos+k].to_u64() << (k*8)}
+    v
+}
+
+priv fn abc_vazio()->AbcFaixa { AbcFaixa {ini:0,fim:0} }
+
+priv fn abc_bloco(d:[u8], p:u64, dados:bool)->Option<AbcFaixa> {
+    if ((p & ABC_DATA) != 0) != dados {return .None}
+    let at = p & (ABC_DATA-1)
+    if at == 0 {return .Some(abc_vazio())}
+    if at > d.len || d.len-at < 8 {return .None}
+    let qtd = abc_le(d,at,8)
+    let inicio = at+8
+    let largura:u64 = if dados {1} else {8}
+    if qtd > (d.len-inicio)/largura {return .None}
+    .Some(AbcFaixa {ini:inicio,fim:inicio+qtd*largura})
+}
+
+priv fn abc_filho(d:[u8], b:AbcFaixa, i:u64)->u64 {
+    if i >= (b.fim-b.ini)/8 {return std.u64.MAX}
+    abc_le(d,b.ini+i*8,8)
+}
+
+// Decode IEEE values without introducing native glue into the reader.
+priv fn abc_float(bruto:u64, mantissa:u64, exp_max:u64, bias:i64)->f64 {
+    let e = (bruto >> mantissa) & exp_max
+    let escala = 1 << mantissa
+    let fracao = (bruto & (escala-1)).to_f64()/escala.to_f64()
+    if e == exp_max {return 0.0/0.0}
+    if e == 0 && fracao == 0.0 {return 0.0}
+    let sinal = if (bruto >> mantissa) > exp_max {-1.0} else {1.0}
+    if e == 0 {return sinal * fracao * std.f64.pow(2.0,(1-bias).to_f64())}
+    sinal * (1.0+fracao) * std.f64.pow(2.0,(e.to_i64()-bias).to_f64())
+}
+
+priv fn abc_real(d:[u8], at:u64, pod:u64)->f64 {
+    if pod == 10 {abc_float(abc_le(d,at,4),23,255,127)}
+    else {abc_float(abc_le(d,at,8),52,2047,1023)}
+}
+
+priv fn abc_sem_prop()->AbcProp {
+    AbcProp {nome:"",bloco:0,tipo:0,pod:0,largura:0,total:0,primeiro:0,ultimo:0}
+}
+
+priv fn abc_props(d:[u8], p:u64)->Option<Vec<AbcProp>> {
+    let .Some(grupo) = abc_bloco(d,p,false) else {return .None}
+    let total = (grupo.fim-grupo.ini)/8
+    if total == 0 {return .Some([])}
+    let .Some(cab) = abc_bloco(d,abc_filho(d,grupo,total-1),true) else {return .None}
+    let out:Vec<AbcProp> = []
+    let at = cab.ini
+    while at < cab.fim {
+        if cab.fim-at < 4 || out.len()+1 >= total {return .None}
+        let info = abc_le(d,at,4)
+        at += 4
+        let tipo = info & 3
+        let pod = (info >> 4) & 15
+        let largura = (info >> 12) & 255
+        let n:u64 = 1 << ((info >> 2) & 3)
+        if n > 4 {return .None}
+        let amostras:u64 = 0
+        let primeiro:u64 = 0
+        let ultimo:u64 = 0
+        if tipo != 0 {
+            let campos:u64 = 1 + (if (info & 512) != 0 {2} else {0}) + (if (info & 256) != 0 {1} else {0})
+            if cab.fim-at < campos*n {return .None}
+            amostras = abc_le(d,at,n)
+            at += n
+            if (info & 512) != 0 {
+                primeiro = abc_le(d,at,n)
+                ultimo = abc_le(d,at+n,n)
+                at += 2*n
+            } else if (info & 2048) == 0 && amostras > 1 {ultimo = amostras-1}
+            if primeiro == 0 && ultimo > 0 {primeiro = 1}
+            if primeiro > ultimo || (amostras > 0 && ultimo >= amostras) {return .None}
+            if (info & 256) != 0 {at += n}
+        }
+        if cab.fim-at < n {return .None}
+        let t = abc_le(d,at,n)
+        at += n
+        if t == 0 || t > cab.fim-at {return .None}
+        let nome = std.text.from_utf8_lossy(d[at..at+t])
+        at += t
+        if ((info >> 20) & 255) == 255 {
+            if cab.fim-at < n {return .None}
+            let meta = abc_le(d,at,n)
+            at += n
+            if meta > cab.fim-at {return .None}
+            at += meta
+        }
+        let bloco = abc_filho(d,grupo,out.len())
+        if (bloco & ABC_DATA) != 0 {return .None}
+        out.push(AbcProp {nome:move nome,bloco:bloco,tipo:tipo,pod:pod,largura:largura,total:amostras,primeiro:primeiro,ultimo:ultimo})
+    }
+    if out.len()+1 != total {return .None}
+    .Some(move out)
+}
+
+priv fn abc_prop(props:[AbcProp], nome:str)->AbcProp {
+    for p in props {
+        if p.nome == nome {
+            return AbcProp {nome:"",bloco:p.bloco,tipo:p.tipo,pod:p.pod,largura:p.largura,total:p.total,primeiro:p.primeiro,ultimo:p.ultimo}
+        }
+    }
+    abc_sem_prop()
+}
+
+priv fn abc_amostra(d:[u8], p:AbcProp, i:u64)->Option<AbcFaixa> {
+    if p.total == 0 {return .Some(abc_vazio())}
+    let quadro = std.num.min(i,p.total-1)
+    let amostra = if p.ultimo == 0 || quadro < p.primeiro {0} else {std.num.min(quadro,p.ultimo)-p.primeiro+1}
+    let .Some(grupo) = abc_bloco(d,p.bloco,false) else {return .None}
+    let .Some(bloco) = abc_bloco(d,abc_filho(d,grupo,if p.tipo > 1 {amostra*2} else {amostra}),true) else {return .None}
+    if bloco.fim == bloco.ini {return .Some(bloco)}
+    if bloco.fim-bloco.ini < 16 {return .None}
+    .Some(AbcFaixa {ini:bloco.ini+16,fim:bloco.fim})
+}
+
+priv fn abc_objetos(d:[u8], pos:u64, nome:str, pai:u64, nivel:u64, mut out:Vec<AbcObjeto>)->bool {
+    if nivel > 128 || out.len() >= 100000 {return false}
+    let .Some(grupo) = abc_bloco(d,pos,false) else {return false}
+    let qtd = (grupo.fim-grupo.ini)/8
+    if qtd == 0 {return true}
+    let .Some(props) = abc_props(d,abc_filho(d,grupo,0)) else {return false}
+    let ops = abc_sem_prop()
+    let vals = abc_sem_prop()
+    let herda = abc_sem_prop()
+    let pontos = abc_sem_prop()
+    let indices = abc_sem_prop()
+    let contagens = abc_sem_prop()
+    let camera = abc_sem_prop()
+    for p in props {
+        if p.tipo != 0 {continue}
+        if p.nome == ".xform" || p.nome == ".geom" || p.nome == ".camera" {
+            let .Some(esquema) = abc_props(d,p.bloco) else {return false}
+            if p.nome == ".xform" {
+                ops = abc_prop(esquema,".ops")
+                vals = abc_prop(esquema,".vals")
+                herda = abc_prop(esquema,".inherits")
+            } else if p.nome == ".geom" {
+                pontos = abc_prop(esquema,"P")
+                indices = abc_prop(esquema,".faceIndices")
+                contagens = abc_prop(esquema,".faceCounts")
+                // Cameras from some writers use .geom for their compound.
+                camera = abc_prop(esquema,".core")
+            } else {camera = abc_prop(esquema,".core")}
+        }
+    }
+    let atual = out.len()
+    out.push(AbcObjeto {nome:nome.clone(),pai:pai,ops:move ops,vals:move vals,herda:move herda,pontos:move pontos,indices:move indices,contagens:move contagens,camera:move camera})
+    let cabecalho = abc_filho(d,grupo,qtd-1)
+    if qtd == 1 && (cabecalho & ABC_DATA) == 0 {return true}
+    let .Some(cab) = abc_bloco(d,cabecalho,true) else {return false}
+    if cab.fim-cab.ini < 32 {return qtd == 1}
+    let limite = cab.fim-32
+    let at = cab.ini
+    let filho:u64 = 1
+    while at < limite {
+        if limite-at < 5 || filho+1 >= qtd {return false}
+        let t = abc_le(d,at,4)
+        at += 4
+        if t >= limite-at {return false}
+        let nome_filho = std.text.from_utf8_lossy(d[at..at+t])
+        at += t
+        let meta = d[at]
+        at += 1
+        if meta == 255 {
+            if limite-at < 4 {return false}
+            let m = abc_le(d,at,4)
+            at += 4
+            if m > limite-at {return false}
+            at += m
+        }
+        if !abc_objetos(d,abc_filho(d,grupo,filho),nome_filho,atual,nivel+1,mut out) {return false}
+        filho += 1
+    }
+    filho+1 == qtd
+}
+
+priv fn abc_ler(move d:Vec<u8>)->Option<AbcArquivo> {
+    if d.len() < 16 || d.view_of()[0..5] != b"Ogawa" || d[5] != 255 {return .None}
+    let .Some(raiz) = abc_bloco(d,abc_le(d,8,8),false) else {return .None}
+    let .Some(tempo) = abc_bloco(d,abc_filho(d,raiz,4),true) else {return .None}
+    let total:u64 = 1
+    let fps = 24.0
+    let encontrou = false
+    let at = tempo.ini
+    while at < tempo.fim {
+        if tempo.fim-at < 16 {return .None}
+        total = std.num.max(total,abc_le(d,at,4))
+        let duracao = abc_real(d,at+4,11)
+        let amostras = abc_le(d,at+12,4)
+        at += 16
+        if amostras > (tempo.fim-at)/8 {return .None}
+        if !encontrou && duracao > 0.0 && duracao < 1.0 && 1.0/duracao <= 1000.0 {
+            encontrou = true
+            fps = 1.0/duracao
+        }
+        at += 8*amostras
+    }
+    let objetos:Vec<AbcObjeto> = []
+    if !abc_objetos(d,abc_filho(d,raiz,2),"",std.u64.MAX,0,mut objetos) {return .None}
+    .Some(AbcArquivo {dados:move d,objetos:move objetos,total:total,fps:fps})
+}

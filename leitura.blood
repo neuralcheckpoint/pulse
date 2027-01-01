@@ -1,0 +1,242 @@
+namespace motor
+
+priv struct FilaSaida {
+    handle: u64,
+    bytes: Vec<u8>,
+    inicio: u64 = 0,
+    fim: u64 = 0,
+    falha: bool = false,
+}
+
+priv fn fila_ponte_path() -> str needs { VideoWin } {
+    let wide: Vec<u16> = Vec.filled(32768, 0)
+    let n = VideoWin.module_path(0, mut wide, 32768).to_u64()
+    if n == 0 || n >= wide.len() { return "" }
+    let fim = n
+    while fim > 0 {
+        if wide[fim-1] == 92 || wide[fim-1] == 47 {
+            let pasta = std.sys.utf16_slice_to_utf8(wide.view_of()[0..fim]) ?? ""
+            if pasta.is_empty() { return "" }
+            return "${pasta}ponte.py"
+        }
+        fim -= 1
+    }
+    ""
+}
+
+priv fn fila_iniciar(indice: str, acao: str, item: u64) -> u64 needs { VideoWin } {
+    if indice.is_empty() || indice.contains("\0") { return 0 }
+    let ponte = fila_ponte_path()
+    if ponte.is_empty() { return 0 }
+    let args: Vec<str> = ["-B", "-X", "utf8", ponte, acao.clone(), indice.clone()]
+    if item > 0 { args.push("$item") }
+    video_spawn("python.exe", args)
+}
+
+priv fn fila_linha(mut s: FilaSaida, limite: u64) -> str needs { VideoWin } {
+    let linha: Vec<u8> = []
+    while true {
+        if s.inicio == s.fim {
+            s.inicio = 0
+            s.fim = video_read(s.handle, mut s.bytes)
+            if s.fim == 0 {
+                if linha.len() > 0 { s.falha = true }
+                return ""
+            }
+        }
+        let i = s.inicio
+        while i < s.fim && s.bytes[i] != 10 { i += 1 }
+        if linha.len() + i - s.inicio > limite {
+            s.falha = true
+            return ""
+        }
+        linha.push_bytes(s.bytes.view_of()[s.inicio..i])
+        s.inicio = i
+        if i < s.fim {
+            s.inicio += 1
+            let texto = std.text.from_utf8_slice(linha.view_of()) ?? ""
+            if texto.is_empty() || texto.contains("\0") || texto.contains("\r") {
+                s.falha = true
+                return ""
+            }
+            return texto
+        }
+    }
+    ""
+}
+
+priv fn fila_pixels(s: FilaSaida, mut pixels: [u8]) -> bool needs { VideoWin } {
+    let resto = s.fim - s.inicio
+    let tamanho = pixels.len
+    if resto > tamanho { return false }
+    let _ = std.slice.copy_from(mut pixels[0..resto], s.bytes.view_of()[s.inicio..s.fim])
+    if resto < tamanho && !ler_video(s.handle, mut pixels[resto..tamanho]) { return false }
+    let sobra: Vec<u8> = [0]
+    video_read(s.handle, mut sobra) == 0
+}
+
+priv fn fila_exit_ok(handle: u64) -> bool needs { VideoWin } {
+    if VideoWin.wait(handle >> 32, 1000) != 0 { return false }
+    let status = VideoReadOut {}
+    VideoWin.status(handle >> 32, mut status) != 0 && status.bytes == 0
+}
+
+priv fn fila_sem_sobra(s: FilaSaida) -> bool needs { VideoWin } {
+    let sobra: Vec<u8> = [0]
+    s.inicio == s.fim && video_read(s.handle, mut sobra) == 0
+}
+
+priv fn fila_erro_ponte(campos: Vec<str>) -> str {
+    if campos.len() == 2 && campos[0] == "ERRO" && !campos[1].is_empty() {
+        return campos[1].clone()
+    }
+    ""
+}
+
+priv fn fila_decimal(texto: str) -> Option<u64> {
+    if texto.is_empty() || texto.len() > 20 { return .None }
+    for i in 0..texto.len() {
+        if !std.text.is_ascii_digit(texto.byte(i)) { return .None }
+    }
+    try { .Some(std.num.parse_u64(texto)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None
+    }
+}
+
+priv fn fila_ordinais(csv: str, total: u64) -> Option<Vec<u64>> {
+    let ordinais: Vec<u64> = []
+    if !csv.is_empty() {
+        let anterior: u64 = 0
+        for campo in csv.split(",") {
+            let .Some(n) = fila_decimal(campo) else { return .None }
+            if n <= anterior || n > total || ordinais.len() >= 128 { return .None }
+            ordinais.push(n)
+            anterior = n
+        }
+    }
+    .Some(move ordinais)
+}
+
+priv fn fila_linha_shot(campos: Vec<str>) -> Option<ShotQC> {
+    if campos.len() != 4 || campos[0].is_empty() { return .None }
+    let .Some(total) = fila_decimal(campos[2]) else { return .None }
+    let tem_erro = !campos[1].is_empty()
+    if (total == 0) != tem_erro { return .None }
+    let .Some(alertas) = fila_ordinais(campos[3], total) else { return .None }
+    .Some(ShotQC { nome: campos[0].clone(), erro: campos[1].clone(), total: total, alertas: move alertas })
+}
+
+priv fn fila_listar(mut f: FilaQC, indice: str) -> bool needs { VideoWin } {
+    f.aviso = "Não foi possível iniciar a leitura do relatório QC."
+    let handle = fila_iniciar(indice, "lista", 0)
+    if handle == 0 { return false }
+    defer video_stop(handle)
+    let saida = FilaSaida { handle: handle, bytes: Vec.filled(32768, 0) }
+    let shots: Vec<ShotQC> = []
+    f.aviso = "Resposta inválida ao listar o relatório QC."
+    while true {
+        let linha = fila_linha(mut saida, 8192)
+        if linha.is_empty() { break }
+        let campos = linha.split("\t")
+        let erro = fila_erro_ponte(campos)
+        if !erro.is_empty() {
+            f.aviso = erro
+            return false
+        }
+        let .Some(shot) = fila_linha_shot(campos) else { return false }
+        if shots.len() >= 99999 { return false }
+        shots.push(move shot)
+    }
+    if saida.falha || shots.len() == 0 || !fila_exit_ok(handle) { return false }
+    f.indice = indice.clone()
+    f.shots = move shots
+    f.selecionado = 0
+    f.inicio = 0
+    f.evento = 0
+    f.primeiro = 0
+    f.miniaturas = []
+    f.nova = ""
+    f.aprovada = ""
+    f.aviso = ""
+    true
+}
+
+priv fn fila_caminho_absoluto(caminho: str) -> bool {
+    if caminho.starts_with("\\\\") { return caminho.len() > 2 }
+    caminho.len() > 3 && caminho.byte(1) == ':' &&
+        (caminho.byte(2) == '\\' || caminho.byte(2) == '/')
+}
+
+priv fn fila_mesmos_ordinais(a: [u64], b: [u64]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn fila_ler_selecionado(mut f: FilaQC, mini: bool) -> bool needs { VideoWin } {
+    if f.selecionado >= f.shots.len() {
+        f.aviso = "Selecione um shot do relatório QC."
+        return false
+    }
+    let shot = f.shots[f.selecionado]
+    if !shot.erro.is_empty() {
+        f.aviso = shot.erro.clone()
+        return false
+    }
+    if !mini && (f.nova.is_empty() || f.aprovada.is_empty()) {
+        f.aviso = "Carregue as miniaturas do shot antes de abrir a comparação."
+        return false
+    }
+    f.aviso = "Não foi possível iniciar a leitura do shot."
+    let acao = if mini { "mini" } else { "validar" }
+    let handle = fila_iniciar(f.indice, acao, f.selecionado + 1)
+    if handle == 0 { return false }
+    defer video_stop(handle)
+    let saida = FilaSaida { handle: handle, bytes: Vec.filled(32768, 0) }
+    let linha = fila_linha(mut saida, 262144)
+    let campos = linha.split("\t")
+    let erro = fila_erro_ponte(campos)
+    if !erro.is_empty() {
+        f.aviso = erro
+        return false
+    }
+    f.aviso = "Resposta inválida ao ler o shot."
+    if saida.falha || campos.len() != 4 { return false }
+    if !fila_caminho_absoluto(campos[0]) || !fila_caminho_absoluto(campos[1]) { return false }
+    let .Some(total) = fila_decimal(campos[2]) else { return false }
+    let .Some(alertas) = fila_ordinais(campos[3], total) else { return false }
+    if total != shot.total || !fila_mesmos_ordinais(alertas, shot.alertas) ||
+        (!mini && (campos[0] != f.nova || campos[1] != f.aprovada)) {
+        f.aviso = "O shot mudou no relatório QC. Abra o índice novamente."
+        return false
+    }
+    if mini {
+        let quantidade = std.num.max(1, alertas.len())
+        let pixels: Vec<u8> = Vec.filled(quantidade * 384 * 216 * 4, 0)
+        if !fila_pixels(saida, mut pixels) || !fila_exit_ok(handle) {
+            f.aviso = "Miniaturas incompletas ou inválidas no relatório QC."
+            return false
+        }
+        f.miniaturas = move pixels
+        f.nova = campos[0].clone()
+        f.aprovada = campos[1].clone()
+    } else if !fila_sem_sobra(saida) || !fila_exit_ok(handle) {
+        return false
+    }
+    f.aviso = ""
+    true
+}
+
+priv fn fila_mini(mut f: FilaQC) -> bool needs { VideoWin } {
+    f.miniaturas = []
+    f.nova = ""
+    f.aprovada = ""
+    fila_ler_selecionado(mut f, true)
+}
+
+priv fn fila_validar(mut f: FilaQC) -> bool needs { VideoWin } {
+    fila_ler_selecionado(mut f, false)
+}

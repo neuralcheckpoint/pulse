@@ -1,0 +1,305 @@
+namespace motor
+
+// Contrato v1. As coordenadas persistidas usam a origem inferior esquerda da imagem.
+@derive(std.Json)
+priv struct VistaSalva {
+    camada:str = "", canal:str = "RGB", exposicao:f64 = 0.0,
+    hdr_tm:bool = true, ocio_video:bool = false,
+}
+@derive(std.Json)
+priv struct CorSalva {
+    config:Option<str> = .None, entrada:Option<str> = .None, display:Option<str> = .None,
+    view:Option<str> = .None, look:Option<str> = .None, desligada:bool = false,
+}
+@derive(std.Json)
+priv struct ParSalvo { caminho:str, modo:str, ligada:bool, cortina:f64 }
+@derive(std.Json)
+priv struct Marcacao { quadro:u64, texto:str }
+@derive(std.Json)
+priv struct Desenho { quadro:u64, tracos:Vec<Vec<Vec<f64>>> }
+@derive(std.Json)
+priv struct Risco { ini:u64, fim:u64, pontos:Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct Sessao {
+    versao_formato:u64 = 1, arquivo:str = "", quadro:u64 = 1,
+    entrada:Option<u64> = .None, saida:Option<u64> = .None,
+    vista:VistaSalva = VistaSalva {}, cor:Option<CorSalva> = .None,
+    comparacao:Option<ParSalvo> = .None, marcadores:Vec<Marcacao> = [],
+    anotacoes:Vec<Desenho> = [], anotacoes_trecho:Vec<Risco> = [],
+}
+
+priv fn eh_sessao(path:str)->bool {
+    let n = path.len()
+    (n >= 11 && path.byte(n-11)==46 && std.text.eq_ignore_ascii_case(path[n-11..n],".pulse.json")) ||
+    (n >= 10 && path.byte(n-10)==46 && std.text.eq_ignore_ascii_case(path[n-10..n],".rolo.json"))
+}
+
+priv fn ler_documento(texto:str)->Option<Sessao> {
+    let doc = try {std.json.decode<Sessao>(texto)?} catch {std.json.Bad {..} => {return .None}}
+    if doc.versao_formato != 1 || doc.arquivo.is_empty() || doc.arquivo.contains("\0") ||
+        !std.f64.is_finite(doc.vista.exposicao) || std.f64.abs(doc.vista.exposicao)>100.0 {return .None}
+    if doc.comparacao is .Some(b) {
+        if b.caminho.is_empty() || b.caminho.contains("\0") || b.cortina < 0.0 || b.cortina > 1.0 {return .None}
+    }
+    .Some(move doc)
+}
+
+priv fn carregar_sessao(path:str)->Option<Sessao> needs {std.sys.Fs} {
+    if !eh_sessao(path) {return .None}
+    try {
+        let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if !(meta.kind is .File) || meta.len > 16777216 {return .None}
+        let bytes = std.sys.Fs.read(path)?
+        ler_documento(std.text.from_utf8_slice(bytes.view_of()) ?? "")
+    } catch {std.sys.IoError {..} => .None}
+}
+
+priv fn gravar_sessao(doc:Sessao,path:str)->bool needs {std.sys.Fs} {
+    if !eh_sessao(path) || doc.arquivo.is_empty() {return false}
+    let t = std.json.encode_pretty(doc)
+    if t.len()>16777216 {return false}
+    try {std.sys.Fs.write_atomic(path,t)?; true} catch {std.sys.IoError {..} => false}
+}
+
+priv fn indice_canal(valor:str)->u64 {
+    match valor {"R"=>1,"G"=>2,"B"=>3,"A"=>4,"L"=>5,_=>0}
+}
+priv fn nome_canal(c:u64)->str {
+    match c {1=>"R",2=>"G",3=>"B",4=>"A",5=>"L",_=>"RGB"}
+}
+priv fn nome_modo(c:u64)->str {
+    match c {2=>"só B",3=>"diferença",4=>"lado a lado",_=>"cortina"}
+}
+priv fn modo_salvo(valor:str)->u64 {
+    match valor {"só B"=>2,"diferença"=>3,"lado a lado"=>4,_=>1}
+}
+
+priv fn marcar(mut doc:Sessao,n:u64) {
+    for i in 0..doc.marcadores.len() {
+        if doc.marcadores[i].quadro == n {
+            let _ = doc.marcadores.remove(i) ?? Marcacao {quadro:0,texto:""}
+            return
+        }
+    }
+    doc.marcadores.push(Marcacao {quadro:n,texto:"Quadro $n"})
+}
+
+priv fn desfazer_pen(mut doc:Sessao,n:u64,todos:bool,caneta_trecho:bool) {
+    if !todos && caneta_trecho && !doc.anotacoes_trecho.is_empty() {
+        doc.anotacoes_trecho.truncate(doc.anotacoes_trecho.len()-1)
+        return
+    }
+    let i = doc.anotacoes.len()
+    while i>0 {
+        i -= 1
+        if doc.anotacoes[i].quadro == n && !doc.anotacoes[i].tracos.is_empty() {
+            let qtd = doc.anotacoes[i].tracos.len()
+            doc.anotacoes[i].tracos.truncate(if todos {0} else {qtd-1})
+            if !todos {return}
+        }
+    }
+    let j = doc.anotacoes_trecho.len()
+    while j>0 {
+        j -= 1
+        if doc.anotacoes_trecho[j].ini <= n && n <= doc.anotacoes_trecho[j].fim {
+            let _ = doc.anotacoes_trecho.remove(j) ?? Risco {ini:0,fim:0,pontos:[]}
+            if !todos {return}
+        }
+    }
+}
+
+test "sessão v1 conserva acentos, limites e traços e rejeita versão inválida" {
+    let d = Sessao {arquivo:"C:\\mídia\\ação.mp4",quadro:24,entrada:.Some(7),saida:.Some(41)}
+    marcar(mut d,24)
+    d.anotacoes_trecho.push(Risco {ini:7,fim:41,pontos:[[1.0,2.0],[3.25,4.0]]})
+    let t = std.json.encode(d)
+    let c = ler_documento(t) ?? Sessao {}
+    assert c.quadro==24 && c.arquivo==d.arquivo && c.marcadores.len()==1
+    assert c.anotacoes_trecho[0].pontos[1][0]==3.25
+    desfazer_pen(mut c,42,true,false)
+    assert c.anotacoes_trecho.len()==1
+    desfazer_pen(mut c,24,false,false)
+    assert c.anotacoes_trecho.is_empty()
+    marcar(mut c,24)
+    assert c.marcadores.is_empty()
+    d.versao_formato=2
+    assert ler_documento(std.json.encode(d)) is .None
+    assert !eh_sessao("ação.json") && eh_sessao("AÇÃO.PULSE.JSON") && eh_sessao("x.rolo.json")
+}
+
+
+// Salvar em arquivo próprio também ao abrir uma sessão legada.
+priv fn caminho_inteiro(path:str)->str needs {Win} {
+    let buf:Vec<u16> = Vec.filled(32768,0)
+    let n = Win.absoluto(std.sys.utf8_to_utf16_nul(path),32768,mut buf,0).to_u64()
+    if n==0 || n>=buf.len() {return path.clone()}
+    std.sys.utf16_slice_to_utf8(buf.view_of()[0..n]) ?? path.clone()
+}
+priv fn opcao_texto(t:str)->Option<str> {if t.is_empty() {.None} else {.Some(t.clone())}}
+priv fn texto_opcao(t:Option<str>)->str {if t is .Some(v) {v.clone()} else {""}}
+priv fn salvar_estado(mut doc:Sessao,path:str,arquivo:str,s:Estado,seq:Vec<str>,camada:str,cor:ExrCor,fonte_b:str,modo:u64)->bool needs {Win,std.sys.Fs} {
+    if s.total==0 {return false}
+    doc.arquivo=caminho_inteiro(if seq.is_empty() {arquivo} else {seq[0]})
+    doc.quadro=fonte_numero(seq,s.quadro)
+    doc.entrada=if s.ini==0 {.None} else {.Some(fonte_numero(seq,s.ini))}
+    doc.saida=if s.fim+1==s.total {.None} else {.Some(fonte_numero(seq,s.fim))}
+    doc.vista.canal=nome_canal(s.canal)
+    doc.vista.exposicao=s.stops
+    doc.vista.hdr_tm=s.hdr_tm
+    doc.vista.ocio_video=s.ocio_video
+    doc.vista.camada=camada.clone()
+    doc.cor=.Some(CorSalva {config:opcao_texto(cor.config),entrada:opcao_texto(cor.entrada),display:opcao_texto(cor.display),
+        view:opcao_texto(cor.view),look:opcao_texto(cor.look),desligada:cor.desligada})
+    doc.comparacao=if fonte_b.is_empty() {.None} else {
+        .Some(ParSalvo {caminho:caminho_inteiro(fonte_b),modo:nome_modo(modo),ligada:s.modo!=0,cortina:s.cortina})
+    }
+    gravar_sessao(doc,path)
+}
+
+@derive(Copy)
+priv struct Caneta {ligada:bool=false,trecho:bool=false,ativa:bool=false}
+priv fn caneta_mouse(mut c:Caneta,mut doc:Sessao,id:u64,x:i32,y:i32,r:RetVisor,iw:i32,ih:i32,n:u64,a:u64,b:u64)->bool {
+    if !c.ligada {return false}
+    if id==514 && c.ativa {c.ativa=false;return true}
+    if id!=513 && !(id==512 && c.ativa) {return false}
+    if !visor_dentro(r,x,y) {return c.ativa}
+    let pt:Vec<f64> =[(x-r.x).to_f64()*iw.to_f64()/r.w.to_f64(),ih.to_f64()-1.0-(y-r.y).to_f64()*ih.to_f64()/r.h.to_f64()]
+    if id==513 {
+        c.ativa=true
+        if c.trecho {doc.anotacoes_trecho.push(Risco {ini:a,fim:b,pontos:[]})}
+        else {doc.anotacoes.push(Desenho {quadro:n,tracos:[[]]})}
+    }
+    let nt=doc.anotacoes_trecho.len()
+    let nq=doc.anotacoes.len()
+    if c.trecho && nt>0 {doc.anotacoes_trecho[nt-1].pontos.push(move pt)}
+    else if !c.trecho && nq>0 {doc.anotacoes[nq-1].tracos[0].push(move pt)}
+    true
+}
+priv fn pintar_linha(dc:u64,pontos:Vec<Vec<f64>>,r:RetVisor,iw:i32,ih:i32) needs {Win} {
+    let anterior=false
+    for pt in pontos {
+        if pt.len()!=2 || !std.f64.is_finite(pt[0]) || !std.f64.is_finite(pt[1]) ||
+            std.f64.abs(pt[0])>iw.to_f64()*8.0 || std.f64.abs(pt[1])>ih.to_f64()*8.0 {anterior=false;continue}
+        let x=r.x+std.f64.round(pt[0]*r.w.to_f64()/iw.to_f64()).to_i32()
+        let y=r.y+std.f64.round((ih.to_f64()-1.0-pt[1])*r.h.to_f64()/ih.to_f64()).to_i32()
+        if anterior {Win.linha(dc,x,y)} else {Win.mover(dc,x,y,0);Win.linha(dc,x+1,y);anterior=true}
+    }
+}
+priv fn marcador_y(h:i32,com_notas:bool)->i32 {
+    if com_notas {h-4} else {h-9}
+}
+
+priv fn marcador_x(quadro:u64,total:u64,w:i32)->i32 {
+    barra_x_quadro(quadro,total,UI_TRILHO_INICIO,ui_trilho_fim_tela(w))
+}
+
+priv fn marcador_alvo(lista:[Marcacao],seq:Vec<str>,total:u64,w:i32,h:i32,x:i32,y:i32,com_notas:bool)->Option<(u64,u64)> {
+    let centro = marcador_y(h,com_notas)
+    let alto = if com_notas {2} else {4}
+    if lista.is_empty() || total==0 || h<90 || ui_trilho_fim_tela(w)<=UI_TRILHO_INICIO || y<centro-alto || y>=h || y>centro+4 {return .None}
+    for i in 0..lista.len() {
+        let quadro = fonte_indice(seq,total,lista[i].quadro)
+        let mx = marcador_x(quadro,total,w)
+        if mx-4<=x && x<=mx+4 {return .Some((i,quadro))}
+    }
+    .None
+}
+
+priv fn marcador_saltar(mut s:Estado,lista:[Marcacao],seq:Vec<str>,w:i32,h:i32,x:i32,y:i32)->bool {
+    if marcador_alvo(lista,seq,s.total,w,h,x,y,!s.notas.lista.is_empty()) is .Some((_,indice)) {
+        s.quadro=indice
+        s.tocando=false
+        return true
+    }
+    false
+}
+
+priv fn marcador_dica(m:Marcacao)->str {
+    let n = m.quadro
+    let t = m.texto
+    "fr $n: $t"
+}
+
+priv fn marcadores_pintar(dc:u64,lista:[Marcacao],seq:Vec<str>,s:Estado,w:i32,h:i32,com_notas:bool,mostrar_dica:bool) needs {BarraWin} {
+    if lista.is_empty() || s.total==0 || h<90 || ui_trilho_fim_tela(w)<=UI_TRILHO_INICIO {return}
+    let cy = marcador_y(h,com_notas)
+    for marca in lista {
+        let mx = marcador_x(fonte_indice(seq,s.total,marca.quadro),s.total,w)
+        barra_ret(dc,BARRA_AGULHA,mx-2,cy-2,5,5)
+    }
+    if !mostrar_dica {return}
+    let .Some((i,quadro)) = marcador_alvo(lista,seq,s.total,w,h,s.visor.mouse_x,s.visor.mouse_y,com_notas) else {return}
+    let estado = BarraWin.salvar(dc)
+    if estado==0 {return}
+    let fonte = barra_fonte("Segoe UI",13)
+    if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+    BarraWin.fundo(dc,1)
+    let texto = barra_nome(dc,marcador_dica(lista[i]),w-24)
+    let tamanho = std.num.min((w-12).to_i64(),barra_medir(dc,texto).to_i64()+10).to_i32()
+    let x = std.num.clamp(marcador_x(quadro,s.total,w)-tamanho/2,6,w-6-tamanho)
+    barra_ret(dc,BARRA_MOLDURA,x,h-78,tamanho,20)
+    barra_texto(dc,texto,BARRA_FORTE,x+5,h-78,tamanho-10,20,0)
+    BarraWin.restaurar(dc,estado)
+    if fonte!=0 {let _=BarraWin.apagar(fonte)}
+}
+
+test "marcadores usam o número da EXR e saltam para o índice correspondente" {
+    let marcas:Vec<Marcacao> = [Marcacao {quadro:1003,texto:"Luz"},Marcacao {quadro:1015,texto:"Rever borda"}]
+    let seq:Vec<str> = ["a.1001.exr","a.1003.exr","a.1017.exr"]
+    let w:i32 = 1000
+    let h:i32 = 620
+    let x = marcador_x(1,3,w)
+    let lacuna = marcador_x(2,3,w)
+    assert marcador_alvo(marcas,seq,3,w,h,x,h-9,false) is .Some((0,1))
+    assert marcador_alvo(marcas,seq,3,w,h,lacuna,h-4,true) is .Some((1,2))
+    assert marcador_alvo(marcas,seq,3,w,h,lacuna,h-9,true) is .None
+    assert marcador_alvo(marcas,seq,3,w,h,x,h-16,false) is .None
+    assert marcador_alvo(marcas,seq,3,259,h,x,h-9,false) is .None
+    let s = novo()
+    s.total=3
+    s.tocando=true
+    assert marcador_saltar(mut s,marcas,seq,w,h,x,h-9)
+    assert s.quadro==1 && !s.tocando
+    assert !marcador_saltar(mut s,marcas,seq,w,h,lacuna,h-16) && s.quadro==1
+    assert marcador_dica(marcas[1])=="fr 1015: Rever borda"
+    let video:Vec<Marcacao> = [Marcacao {quadro:2,texto:"Corte"}]
+    assert marcador_alvo(video,[],3,w,h,x,h-9,false) is .Some((0,1))
+}
+
+test "Ctrl+Z prioriza a caneta de trecho e retira o último traço do quadro" {
+    let d = Sessao {}
+    d.anotacoes.push(Desenho {quadro:1003,tracos:[[[1.0,1.0]]]})
+    d.anotacoes.push(Desenho {quadro:1003,tracos:[[[2.0,2.0]]]})
+    d.anotacoes_trecho.push(Risco {ini:1001,fim:1005,pontos:[[3.0,3.0]]})
+    d.anotacoes_trecho.push(Risco {ini:1020,fim:1024,pontos:[[4.0,4.0]]})
+    desfazer_pen(mut d,1003,false,true)
+    assert d.anotacoes_trecho.len()==1 && d.anotacoes[1].tracos.len()==1
+    desfazer_pen(mut d,1003,false,false)
+    assert d.anotacoes[0].tracos.len()==1 && d.anotacoes[1].tracos.is_empty()
+    desfazer_pen(mut d,1003,false,false)
+    assert d.anotacoes[0].tracos.is_empty() && d.anotacoes_trecho.len()==1
+    desfazer_pen(mut d,1003,false,false)
+    assert d.anotacoes_trecho.is_empty()
+    d.anotacoes_trecho.push(Risco {ini:1020,fim:1024,pontos:[[4.0,4.0]]})
+    desfazer_pen(mut d,1003,true,true)
+    assert d.anotacoes_trecho.len()==1
+}
+
+priv fn pintar_notas(dc:u64,doc:Sessao,n:u64,r:RetVisor,iw:i32,ih:i32) needs {Win,BarraWin} {
+    for m in doc.marcadores {
+        if m.quadro==n {visor_placa(dc,"◆  ${m.texto}",BARRA_AMBAR,r.x+8,r.y+8,false);break}
+    }
+    if doc.anotacoes.is_empty() && doc.anotacoes_trecho.is_empty() {return}
+    let pena=Win.pena(0,3,0x004064ff)
+    if pena==0 {return}
+    let antes=Win.escolher(dc,pena)
+    for t in doc.anotacoes {
+        if t.quadro==n {for linha in t.tracos {pintar_linha(dc,linha,r,iw,ih)}}
+    }
+    for t in doc.anotacoes_trecho {
+        if t.ini<=n && n<=t.fim {pintar_linha(dc,t.pontos,r,iw,ih)}
+    }
+    Win.escolher(dc,antes)
+    let _ = Win.apagar(pena)
+}
+

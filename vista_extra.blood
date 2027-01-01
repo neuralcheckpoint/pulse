@@ -1,0 +1,68 @@
+namespace motor
+
+priv fn vista_dupla(v:std.json.Value)->Option<(f64,f64)> {
+    if v is .List {items} {
+        if items.len()==2 {
+            if mcp_f64(items.get(0)) is .Some(x) {
+                if mcp_f64(items.get(1)) is .Some(y) {return .Some((x,y))}
+            }
+        }
+    }
+    .None
+}
+
+priv fn vista_complemento(mut s:Estado,opts:std.json.Value,w:i32,h:i32,iw:i32,ih:i32,p:[u8],mut reg:RegistroWorker,exr:Option<RegistroExr>) needs {VideoWin} {
+    if mcp_bool(json_campo(opts,"hdr_tm")) is .Some(v) {s.hdr_tm=v}
+    if mcp_bool(json_campo(opts,"ocio_video")) is .Some(v) {s.ocio_video=v}
+    if mcp_bool(json_campo(opts,"proxy")) is .Some(v) {s.proxy=v;if v {s.leve=false}}
+    if mcp_bool(json_campo(opts,"qc_ativo")) is .Some(v) {
+       s.qc_ativo=v
+       if v {s.leve=false;s.proxy=false}
+    }
+    if mcp_flag(opts,"leve") {s.proxy=false;s.checklist.aberto=false}
+    let dec=json_texto(opts,"decodificador")
+    if !dec.is_empty() {s.decodificador=dec.clone()}
+    let idi=json_texto(opts,"idioma")
+    if !idi.is_empty() {s.idioma_en=idi=="en"}
+    if mcp_bool(json_campo(opts,"area_segura")) is .Some(v) {s.visor.segura=v}
+    let rec=json_texto(opts,"recorte")
+    if !rec.is_empty() {
+        s.visor.recorte=match rec {"2.39"=>1,"1.85"=>2,"16:9"=>3,"4:3"=>4,"1:1"=>5,"4:5"=>6,"9:16"=>7,_=>0}
+    }
+    if iw<=0 || ih<=0 {return}
+    let area=visor_area(w,h,s.cinema,s.scopes)
+    let ajuste=visor_escala(area,iw,ih)
+    if mcp_f64(json_campo(opts,"zoom")) is .Some(z) {s.zoom=z/ajuste}
+    if vista_dupla(json_campo(opts,"centro")) is .Some((x,y)) {
+        s.visor.pan_x=(iw.to_f64()/2.0-x)*s.zoom*ajuste
+        s.visor.pan_y=(y+1.0-ih.to_f64()/2.0)*s.zoom*ajuste
+    }
+    if mcp_get(opts,"estabilizar") is .Some(v) {
+        if vista_dupla(v) is .Some((x,y)) {
+            let topo=ih.to_f64()-1.0-y
+            if exr is .Some(f) {s.estab=estab_novo_exr(mut reg,f,s.quadro,x,topo)}
+            else {s.estab=estab_novo(p,iw,ih,s.quadro,x,topo)}
+        }
+        else {s.estab=Estab {}}
+    }
+}
+
+priv fn vista_extra_json(s:Estado,faixas:FaixasPlayer)->str {
+    let (_,proporcao)=visor_proporcao(s.visor.recorte)
+    let r=if proporcao.is_empty() {"nenhum"} else {proporcao.clone()}
+    let som="\"faixa_audio\":${faixas.audio},\"faixas_audio\":${std.json.encode(faixas.audios)},\"legenda\":${std.json.encode(faixas.legenda)},\"legendas\":${std.json.encode(faixas.legendas)}"
+    let vista="\"area_segura\":${s.visor.segura},\"recorte\":\"$r\",\"hdr_tm\":${s.hdr_tm},\"ocio_video\":${s.ocio_video},\"proxy\":${s.proxy},\"decodificador\":${mcp_citar(s.decodificador)},\"qc_ativo\":${s.qc_ativo && !s.leve && !s.proxy}"
+    let trava="\"estabilizar\":{\"ativo\":${s.estab.ativo},\"dx\":${s.estab.dx},\"dy\":${s.estab.dy},\"perdido\":${s.estab.perdido}}"
+    "$som,$vista,$trava"
+}
+
+priv fn sonda_mcp_exr(arquivo:str,seq:Vec<str>,s:Estado,camada:str,mix:str,b:Comparacao,x:u64,y:u64)->bool needs {McpWin} {
+    if s.total==0 || x>2147483647 || y>2147483647 {return mcp_erro("Pixel fora do quadro.")}
+    let fonte=mcp_caminho_atual(arquivo,seq,s)
+    let ref=""
+    if s.modo>0 && b.total>0 && video_is_exr(b.caminho) {
+        let q=comparacao_indice(seq,b.serie,s.total,b.total,s.quadro)
+        ref=if b.serie.is_empty() {b.caminho.clone()} else {b.serie[q].clone()}
+    }
+    mcp_ok("{\"x\":$x,\"y\":$y,\"exr\":${mcp_citar(fonte)},\"camada\":${mcp_citar(camada)},\"mix\":${mcp_citar(mix)},\"b\":${mcp_citar(ref)}}")
+}

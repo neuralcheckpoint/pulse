@@ -1,0 +1,172 @@
+namespace motor
+
+priv struct ExrCor {
+    rota_visor:i32=0,
+    desligada: bool = false,
+    config: str = "",
+    entrada: str = "",
+    display: str = "",
+    view: str = "",
+    look: str = "",
+}
+
+priv struct ExrInfo {
+    w: i32 = 0,
+    h: i32 = 0,
+    cor: str = "",
+    camadas: Vec<str> = [],
+    criptos: Vec<str> = [],
+    erro: str = "",
+}
+
+priv fn exr_args(modo: str, cor: ExrCor) -> Vec<str> needs { VideoWin } {
+    let ponte = fila_ponte_path()
+    if ponte.is_empty() { return [] }
+    let script = "${ponte[0..ponte.len()-8]}exr.py"
+    ["-B", "-X", "utf8", script, modo.clone(), if cor.desligada {"1"} else {"0"},
+        cor.config.clone(), cor.entrada.clone(), cor.display.clone(), cor.view.clone(), cor.look.clone()]
+}
+
+priv fn exr_sondar(path: str, cor: ExrCor) -> ExrInfo needs { VideoWin } {
+    let meta = ExrInfo { erro: "A ponte EXR exige Python com OpenEXR e NumPy." }
+    let args = exr_args("meta", cor)
+    if args.is_empty() { return move meta }
+    args.push(path.clone())
+    let handle = video_spawn("python.exe", args)
+    if handle == 0 { return move meta }
+    defer video_stop(handle)
+    let saida = FilaSaida { handle: handle, bytes: Vec.filled(32768, 0) }
+    let campos = fila_linha(mut saida, 8192).split("\t")
+    let erro = fila_erro_ponte(campos)
+    if !erro.is_empty() {
+        meta.erro = erro
+        return move meta
+    }
+    if campos.len() != 4 || campos[0] != "OK" { return move meta }
+    let w = fila_decimal(campos[1]) ?? 0
+    let h = fila_decimal(campos[2]) ?? 0
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || w*h > 67108864 { return move meta }
+    while true {
+        let linha = fila_linha(mut saida, 8192)
+        if linha.is_empty() { break }
+        let item = linha.split("\t")
+        if item.len() != 2 || item[1].is_empty() { return move meta }
+        if item[0] == "L" && meta.camadas.len() < 4096 {meta.camadas.push(item[1].clone())}
+        else if item[0] == "C" && meta.criptos.len() < 4096 {meta.criptos.push(item[1].clone())}
+        else {return move meta}
+    }
+    if saida.falha || meta.camadas.is_empty() || !fila_exit_ok(handle) { return move meta }
+    meta.w = w.to_i32()
+    meta.h = h.to_i32()
+    meta.cor = campos[3].clone()
+    meta.erro = ""
+    move meta
+}
+
+priv fn exr_video(meta: ExrInfo) -> VideoInfo {
+    VideoInfo { w: meta.w, h: meta.h, total: 1, fps: 24.0, imagem: true }
+}
+
+priv fn exr_camada(camadas: Vec<str>, pedido: str) -> u64 {
+    for i in 0..camadas.len() {
+        if camadas[i] == pedido { return i }
+    }
+    0
+}
+
+priv fn exr_tecla(camada: u64, total: u64, tecla: u64) -> u64 {
+    if tecla == 33 && camada > 0 { return camada-1 }
+    if tecla == 34 && camada+1 < total { return camada+1 }
+    camada
+}
+
+priv fn exr_iniciar(path: str, seq: Vec<str>, quadro: u64, meta: VideoInfo,
+    camada: str, stops: f64, cor: ExrCor) -> (u64, u64) needs { VideoWin } {
+    exr_iniciar_mix(path,seq,quadro,meta,camada,stops,cor,"",cor.rota_visor)
+}
+
+priv fn exr_iniciar_mix(path: str, seq: Vec<str>, quadro: u64, meta: VideoInfo,
+    camada: str, stops: f64, cor: ExrCor, mix:str,rota:i32=0,circular:bool=false) -> (u64, u64) needs { VideoWin } {
+    let modo = if seq.is_empty() {
+        if !mix.is_empty() {"frames_mix"}
+        else if rota==1 {"still_gpu"} else if rota==2 {"still_warp"} else {"frames"}
+    } else {
+        if circular {
+            if !mix.is_empty() {"frames_mix_loop"}
+            else if rota==1 {"frames_gpu_loop"} else if rota==2 {"frames_warp_loop"} else {"frames_loop"}
+        } else if !mix.is_empty() {"frames_mix_stdin"}
+        else if rota==1 {"frames_gpu"} else if rota==2 {"frames_warp"} else {"frames_stdin"}
+    }
+    let args = exr_args(modo, cor)
+    if args.is_empty() { return (0, 0) }
+    let ganho = if std.f64.is_nan(stops) { 0.0 } else { std.f64.clamp(stops, -64.0, 64.0) }
+    args.push(camada.clone())
+    args.push("$ganho")
+    args.push("${meta.w}")
+    args.push("${meta.h}")
+    if !mix.is_empty() {args.push(mix.clone())}
+    if seq.is_empty() {
+        args.push(path.clone())
+        return (video_spawn("python.exe", args), quadro+1)
+    }
+    if quadro >= seq.len() { return (0, 0) }
+    // Send explicit paths once, before the worker imports codecs and emits pixels.
+    let caminhos = std.bytes.Bytes.new()
+    let primeiro=if circular {0} else {quadro}
+    if circular {caminhos.push_u64(quadro);caminhos.push_byte(10)}
+    for i in primeiro..seq.len() {
+        caminhos.push_str(seq[i])
+        caminhos.push_byte(10)
+    }
+    (exr_spawn_stream(args, caminhos.view_of()), seq.len())
+}
+
+priv fn exr_spawn_stream(args: Vec<str>, caminhos: [u8]) -> u64 needs { VideoWin } {
+    let entrada = VideoHandleOut {}
+    let envio = VideoHandleOut {}
+    if VideoWin.pipe(mut entrada, mut envio, VideoSecurity {}, 65536) == 0 { return 0 }
+    defer { let _ = VideoWin.close(envio.value) }
+    if VideoWin.handle_flags(envio.value, 1, 0) == 0 {
+        let _ = VideoWin.close(entrada.value)
+        return 0
+    }
+    let handle = video_spawn_com_entrada("python.exe", args, 0, entrada.value)
+    let _ = VideoWin.close(entrada.value)
+    if handle == 0 { return 0 }
+    let offset: u64 = 0
+    let escrito = VideoReadOut {}
+    while offset < caminhos.len {
+        let fim = std.num.min(caminhos.len, offset + 65536)
+        if VideoWin.escrever(envio.value, caminhos[offset..fim], (fim-offset).to_u32(), mut escrito, 0) == 0 || escrito.bytes == 0 {
+            fechar_video(handle)
+            return 0
+        }
+        offset += escrito.bytes.to_u64()
+    }
+    handle
+}
+
+test "PageUp e PageDown respeitam as extremidades das camadas EXR" {
+    assert exr_tecla(0, 3, 33) == 0
+    assert exr_tecla(0, 3, 34) == 1
+    assert exr_tecla(1, 3, 34) == 2
+    assert exr_tecla(2, 3, 34) == 2
+    assert exr_tecla(2, 3, 33) == 1
+    assert exr_tecla(0, 0, 34) == 0
+    assert exr_camada(["rgba", "depth", "diffuse"], "diffuse") == 2
+    assert exr_camada(["rgba", "depth", "diffuse"], "faltando") == 0
+}
+
+priv fn exr_continua(circular:bool,ultimo:u64,q:u64,fim:u64)->bool {
+    if ultimo==std.u64.MAX || q>=fim {return false}
+    ultimo+1==q || (circular && q==0 && ultimo+1==fim)
+}
+
+test "leitor EXR circular respeita a ultima leitura e a ordem no retorno" {
+    assert exr_continua(true,1439,0,1440)
+    assert exr_continua(true,0,1,1440)
+    assert !exr_continua(true,1438,0,1440)
+    assert !exr_continua(true,1439,1,1440)
+    assert !exr_continua(false,1439,0,1440)
+    assert !exr_continua(true,std.u64.MAX,0,1440)
+}

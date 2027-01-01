@@ -1,0 +1,81 @@
+namespace motor
+
+priv fn mcp_imagem(meta:str,dados:Vec<u8>)->bool needs {McpWin} {
+    if dados.is_empty() || dados.len()>73400320 {return mcp_erro("Imagem excede o limite de envio.")}
+    let linha="$meta\n"
+    let cab="IMG ${linha.len()+dados.len()}\n"
+    mcp_escrever(std.bytes.of_str(cab)) && mcp_escrever(std.bytes.of_str(linha)) && mcp_escrever(dados)
+}
+
+priv fn mcp_mascara(mut doc:Sessao,arquivo:str,seq:Vec<str>,s:Estado,iw:i32,ih:i32,entrada:str)->bool needs {McpWin} {
+    if iw<=0 || ih<=0 || s.total==0 || iw.to_u64()*ih.to_u64()>23000000 {return mcp_erro("Quadro ausente ou grande demais para a máscara.")}
+    let w=iw.to_u64()
+    let h=ih.to_u64()
+    let ini=fonte_numero(seq,s.ini)
+    let fim=fonte_numero(seq,s.fim)
+
+    let tracos=try {std.json.decode<Vec<Vec<Vec<f64>>>>(entrada)?} catch {std.json.Bad {..}=>{return mcp_erro("Laço inválido.")}}
+    if !tracos.is_empty() {doc.anotacoes.push(Desenho {quadro:fonte_numero(seq,s.quadro),tracos:move tracos})}
+    let m=pacote_mascara(doc,ini,fim,w,h)
+    if pacote_caixa(m,w,h) is .Some(c) {
+        let area=0u64
+        let bgra:Vec<u8>=Vec.filled(w*h*4,255)
+        for i in 0..m.len() {
+           if m[i]>0 {area+=1}
+           for k in 0u64..3 {bgra[i*4+k]=m[i]}
+        }
+        let pct=std.f64.round(area.to_f64()*10000.0/(w*h).to_f64())/100.0
+        let pri=mcp_citar(if seq.is_empty() {arquivo.clone()} else {seq[s.ini].clone()})
+        let ult=mcp_citar(if seq.is_empty() {arquivo.clone()} else {seq[s.fim].clone()})
+        let numeros:Vec<u64>=[]
+        for d in doc.anotacoes {if d.quadro>=ini && d.quadro<=fim && !d.tracos.is_empty() {numeros.push(d.quadro)}}
+        let dados="\"tamanho\":[$w,$h],\"area_pct\":$pct,\"caixa_nuke\":${std.json.encode(c)},\"desenhado_nos_quadros\":${std.json.encode(numeros)}"
+        let intervalo="\"intervalo\":{\"primeiro\":$ini,\"ultimo\":$fim,\"quadros\":${s.fim-s.ini+1}},\"arquivos\":{\"primeiro\":$pri,\"ultimo\":$ult}"
+        return mcp_imagem("{$dados,$intervalo,\"shot\":${mcp_citar(foto_nome(arquivo))},\"versao\":${std.json.encode(opcao_texto(versao_caminho(arquivo)))}}",png(bgra,iw,ih))
+    }
+    mcp_erro("Nenhum traço fecha uma área dentro do intervalo.")
+}
+
+priv fn mcp_folha(arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Estado,camada:str,cor:ExrCor,mix:str,
+    indices:Vec<u64>,cols:u64,largura:u64)->bool needs {VideoWin,Win,McpWin} {
+    if indices.is_empty() || s.total==0 || inf.w<=0 || inf.h<=0 {return mcp_erro("Nenhum quadro disponível para a folha.")}
+    let w=inf.w.to_u64()
+    let h=inf.h.to_u64()
+    let n=indices.len()
+    let col=std.num.max(1,std.num.min(n,cols))
+    let tw=std.num.max(1,largura/col)
+    let th=std.num.max(1,(tw*h+w/2)/w)
+    let fw=tw*col
+    let fh=th*((n+col-1)/col)
+    if fw*fh>16000000 || w*h>67108864 {return mcp_erro("Reduza a largura ou a quantidade de quadros da folha.")}
+    let folha:Vec<u8>=Vec.filled(fw*fh*4,0)
+    let pix:Vec<u8>=Vec.filled(w*h*4,0)
+    let numeros:Vec<u64>=[]
+    for i in 0..n {
+        let q=indices[i]
+        if q>=s.total || !pacote_decodificar(arquivo,seq,inf,q,camada,s.stops,cor,mix,mut pix) {
+            return mcp_erro("Falha ao ler o quadro para a folha.")
+        }
+        numeros.push(fonte_numero(seq,q))
+        let ox=i%col*tw
+        let oy=i/col*th
+        for y in 0..th {
+            for x in 0..tw {
+                let p=((y*h/th)*w+x*w/tw)*4
+                let d=((oy+y)*fw+ox+x)*4
+                for k in 0u64..3 {folha[d+k]=pix[p+k]}
+            }
+        }
+    }
+    mcp_imagem("{\"quadros\":${std.json.encode(numeros)},\"colunas\":$col,\"largura\":$fw,\"altura\":$fh}",png(folha,fw.to_i32(),fh.to_i32()))
+}
+
+test "intervalo inclusivo e caixa Nuke da máscara" {
+    let d=Sessao {}
+    d.anotacoes_trecho.push(Risco {ini:10,fim:12,pontos:[[1.0,2.0],[5.0,2.0],[5.0,5.0],[1.0,5.0]]})
+    assert pacote_caixa(pacote_mascara(d,1,9,8,8),8,8) is .None
+    let m=pacote_mascara(d,12,15,8,8)
+    if pacote_caixa(m,8,8) is .Some(c) {assert c.x==1 && c.y==3 && c.r==5 && c.t==6}
+    else {assert false}
+}
+

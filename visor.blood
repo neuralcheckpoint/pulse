@@ -1,0 +1,153 @@
+namespace motor
+
+@derive(Copy)
+priv struct ControleVisor {
+    ajuda:bool, recorte:u64, segura:bool, pan_x:f64, pan_y:f64,
+    mouse_x:i32, mouse_y:i32, arrasto:u32,
+}
+
+priv fn visor_novo()->ControleVisor {
+    ControleVisor {ajuda:false,recorte:0,segura:false,pan_x:0.0,pan_y:0.0,mouse_x:-1,mouse_y:-1,arrasto:0}
+}
+
+@derive(Copy)
+priv struct RetVisor {x:i32,y:i32,w:i32,h:i32}
+
+priv fn visor_area(w:i32,h:i32,cinema:bool,scopes:bool)->RetVisor {
+    let a:i32 = if cinema {0} else {34}
+    let b:i32 = if cinema {0} else {56}
+    RetVisor {x:0,y:a,w:std.num.max(1,w-if scopes {256} else {0}),h:std.num.max(1,h-a-b)}
+}
+
+priv fn visor_centro(a:RetVisor,escala:f64,iw:i32,ih:i32,pan_x:f64,pan_y:f64)->RetVisor {
+    let dx = std.num.max(1,std.f64.round(escala*iw.to_f64()).to_i32())
+    let dy = std.num.max(1,std.f64.round(escala*ih.to_f64()).to_i32())
+    RetVisor {
+        x:a.x+std.f64.round((a.w-dx).to_f64()*0.5+pan_x).to_i32(),
+        y:a.y+std.f64.round((a.h-dy).to_f64()*0.5+pan_y).to_i32(),w:dx,h:dy,
+    }
+}
+
+priv fn visor_escala(a:RetVisor,iw:i32,ih:i32)->f64 {
+    std.num.min(std.num.max(16.0,a.w.to_f64()-48.0)/iw.to_f64(),std.num.max(16.0,a.h.to_f64()-48.0)/ih.to_f64())
+}
+
+priv fn visor_dentro(a:RetVisor,x:i32,y:i32)->bool {
+    x >= a.x && x < a.x+a.w && y >= a.y && y < a.y+a.h
+}
+
+priv fn visor_zoom(mut v:ControleVisor,anterior:f64,novo:f64,a:RetVisor,x:i32,y:i32) {
+    let f = novo/anterior
+    let cx = (x-a.x).to_f64()-a.w.to_f64()*0.5
+    let cy = (y-a.y).to_f64()-a.h.to_f64()*0.5
+    v.pan_x = cx-(cx-v.pan_x)*f
+    v.pan_y = cy-(cy-v.pan_y)*f
+}
+
+priv fn visor_proporcao(recorte:u64)->(f64,str) {
+    match recorte {
+        1 => (2.39,"2.39"), 2 => (1.85,"1.85"), 3 => (16.0/9.0,"16:9"),
+        4 => (4.0/3.0,"4:3"), 5 => (1.0,"1:1"), 6 => (0.8,"4:5"), 7 => (9.0/16.0,"9:16"),
+        _ => (0.0,""),
+    }
+}
+
+priv fn visor_recorte(r:RetVisor,p:f64)->RetVisor {
+    let w = std.num.min(r.w,std.num.max(1,std.f64.round(r.h.to_f64()*p).to_i32()))
+    let h = std.num.min(r.h,std.num.max(1,std.f64.round(r.w.to_f64()/p).to_i32()))
+    RetVisor {x:r.x+(r.w-w)/2,y:r.y+(r.h-h)/2,w:w,h:h}
+}
+
+priv struct PixelVisor {x:i32,y:i32,r:u8,g:u8,b:u8,a:u8,cor:u32,linear:str=""}
+
+priv fn visor_pixel(r:RetVisor,iw:i32,ih:i32,pixels:[u8],x:i32,y:i32)->Option<PixelVisor> {
+    if !visor_dentro(r,x,y) {return .None}
+    let px = (x-r.x).to_i64()*iw.to_i64()/r.w.to_i64()
+    let py = (y-r.y).to_i64()*ih.to_i64()/r.h.to_i64()
+    let i = (py*iw.to_i64()+px).to_u64()*4
+    if i+3 >= pixels.len() {return .None}
+    .Some(PixelVisor {x:px.to_i32(),y:ih-1-py.to_i32(),r:pixels[i+2],g:pixels[i+1],b:pixels[i],a:pixels[i+3],cor:0})
+}
+
+test "zoom mantém o pixel sob o cursor e a sonda lê BGRA com y para cima" {
+    let a = visor_area(1280,800,false,false)
+    let v = visor_novo()
+    visor_zoom(mut v,1.0,2.0,a,500,300)
+    assert v.pan_x == 140.0 && v.pan_y == 89.0
+    let r = visor_centro(a,2.0,400,200,v.pan_x,v.pan_y)
+    assert r.x == 380 && r.y == 278
+    let t = RetVisor {x:10,y:20,w:20,h:20}
+    let p:Vec<u8> = [3,2,1,4,7,6,5,8,11,10,9,12,15,14,13,16]
+    if visor_pixel(t,2,2,p,25,25) is .Some(px) {
+        assert px.x == 1 && px.y == 1 && px.r == 5 && px.g == 6 && px.b == 7 && px.a == 8
+    } else {assert false}
+    assert visor_pixel(t,2,2,p,30,25) is .None
+}
+
+test "guia vertical cabe no quadro e guia scope não invade a imagem" {
+    let a = visor_area(1280,800,false,true)
+    assert a.w == 1024 && a.y == 34 && a.h == 710
+    let r = visor_recorte(RetVisor {x:0,y:0,w:1920,h:1080},9.0/16.0)
+    assert r.w == 608 && r.x == 656 && r.h == 1080
+}
+
+priv fn visor_contorno(dc:u64,r:RetVisor,cor:u32) needs { BarraWin } {
+    barra_ret(dc,cor,r.x,r.y,r.w,1)
+    barra_ret(dc,cor,r.x,r.y+r.h-1,r.w,1)
+    barra_ret(dc,cor,r.x,r.y,1,r.h)
+    barra_ret(dc,cor,r.x+r.w-1,r.y,1,r.h)
+}
+
+priv fn visor_placa(dc:u64,nome:str,cor:u32,x:i32,y:i32,direita:bool) needs { BarraWin } {
+    let largura = barra_medir(dc,nome)+10
+    let inicio = if direita {x-largura} else {x}
+    barra_ret(dc,BARRA_MOLDURA,inicio,y,largura,18)
+    barra_texto(dc,nome,cor,inicio+5,y,largura-10,18,0)
+}
+
+priv fn visor_guias(dc:u64,r:RetVisor,v:ControleVisor) needs { BarraWin, Win } {
+    if v.recorte == 0 && !v.segura {return}
+    let guardado = BarraWin.salvar(dc)
+    let fonte = barra_fonte("Segoe UI",13)
+    if fonte != 0 {BarraWin.selecionar(dc,fonte)}
+    BarraWin.fundo(dc,1)
+    let segura = r
+    if v.recorte > 0 {
+        let (p,nome) = visor_proporcao(v.recorte)
+        segura = visor_recorte(r,p)
+        visor_sombrear(dc,r,segura)
+        visor_contorno(dc,segura,BARRA_AMBAR)
+        visor_placa(dc,nome,BARRA_AMBAR,segura.x+5,segura.y+4,false)
+    }
+    if v.segura {
+        let cor:u32 = BARRA_TEXTO
+        let acao = visor_centro(segura,0.93,segura.w,segura.h,0.0,0.0)
+        let titulo = visor_centro(segura,0.90,segura.w,segura.h,0.0,0.0)
+        visor_contorno(dc,acao,cor)
+        visor_contorno(dc,titulo,cor)
+        if segura.w > 96 && segura.h > 60 {
+            visor_placa(dc,"ação",cor,acao.x+3,acao.y+acao.h-21,false)
+            visor_placa(dc,"título",cor,titulo.x+titulo.w-3,titulo.y+3,true)
+        }
+        let cx = segura.x+segura.w/2
+        let cy = segura.y+segura.h/2
+        barra_ret(dc,cor,cx-10,cy,21,1)
+        barra_ret(dc,cor,cx,cy-10,1,21)
+    }
+    BarraWin.restaurar(dc,guardado)
+    if fonte != 0 {let _ = BarraWin.apagar(fonte)}
+}
+
+priv fn visor_3(n:u8)->str {
+    let v = (n.to_u64()*1000+127)/255
+    if v == 1000 {return "1.000"}
+    "0.${barra_tres(v)}"
+}
+
+priv fn visor_barra_pixel(dc:u64,w:i32,h:i32,p:PixelVisor) needs { BarraWin } {
+    let rgba = if !p.linear.is_empty() {"${p.linear} · linear"} else {"r ${visor_3(p.r)}  g ${visor_3(p.g)}  b ${visor_3(p.b)}  a ${visor_3(p.a)}"}
+    let texto = "x ${p.x}  y ${p.y}   $rgba"
+    barra_ret(dc,BARRA_FRACO,12,h-50,16,16)
+    barra_ret(dc,p.cor,13,h-49,14,14)
+    barra_texto(dc,texto,BARRA_TEXTO,36,h-54,std.num.max(0,w-310),22,0)
+}

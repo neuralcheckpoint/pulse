@@ -1,0 +1,93 @@
+namespace motor
+
+priv struct RegistroExr {
+    caminho:str, camada:str, mix:str, w:i32, h:i32,
+}
+
+// Stored once per open source; callers borrow these OS handles in place.
+@derive(Copy)
+priv struct RegistroWorker {
+    job:u64=0, pipe:u64=0, entrada:u64=0,
+}
+
+priv fn registro_exr_atual(arquivo:str,seq:Vec<str>,q:u64,camada:str,mix:str,w:i32,h:i32)->RegistroExr {
+    let caminho=if q<seq.len() {seq[q].clone()} else {arquivo.clone()}
+    RegistroExr {caminho:move caminho,camada:camada.clone(),mix:mix.clone(),w:w,h:h}
+}
+
+priv fn registro_fechar(mut r:RegistroWorker) needs {VideoWin} {
+    if r.job==0 {return}
+    let _=VideoWin.close(r.entrada)
+    let _=VideoWin.wait(r.pipe>>32,100)
+    let _=video_job_fechar(r.job)
+    fechar_video(r.pipe)
+    r=RegistroWorker {}
+}
+
+priv fn registro_abrir(mut r:RegistroWorker)->bool needs {VideoWin} {
+    if r.job!=0 {return true}
+    let ponte=fila_ponte_path()
+    if ponte.is_empty() {return false}
+    let script="${ponte[0..ponte.len()-8]}exr_registro.py"
+    let job=video_job_criar()
+    if job==0 {return false}
+    let entrada=VideoHandleOut {}
+    let envio=VideoHandleOut {}
+    if VideoWin.pipe(mut entrada,mut envio,VideoSecurity {},65536)==0 {
+        let _=video_job_fechar(job)
+        return false
+    }
+    defer {let _=VideoWin.close(entrada.value)}
+    let pipe:u64=0
+    if VideoWin.handle_flags(envio.value,1,0)!=0 {
+        pipe=video_spawn_com_entrada("python.exe",["-B","-X","utf8",script,"worker"],job,entrada.value)
+    }
+    if pipe==0 {
+        let _=VideoWin.close(envio.value)
+        let _=video_job_fechar(job)
+        return false
+    }
+    r=RegistroWorker {job:job,pipe:pipe,entrada:envio.value}
+    true
+}
+
+priv fn registro_receber(pipe:u64,mut bytes:[u8],prazo:u64)->bool needs {VideoWin} {
+    let lidos:u64=0
+    while lidos<bytes.len {
+        let pronto=VideoReadOut {}
+        if VideoWin.peek(pipe&4294967295,0,0,0,mut pronto,0)==0 || VideoWin.relogio()>=prazo {return false}
+        if pronto.bytes==0 {VideoWin.pausar(1);continue}
+        let fim=std.num.min(bytes.len,lidos+pronto.bytes.to_u64())
+        let qtd=video_read(pipe,mut bytes[lidos..fim])
+        if qtd==0 {return false}
+        lidos+=qtd
+    }
+    true
+}
+
+priv fn registro_exr_ler(mut r:RegistroWorker,f:RegistroExr,modo:str,coordenadas:Vec<str>,n:u64)->Vec<u8> needs {VideoWin} {
+    let args:Vec<str>=[modo.clone(),f.caminho.clone(),f.camada.clone(),f.mix.clone(),"${f.w}","${f.h}"]
+    for c in coordenadas {args.push(c.clone())}
+    let pedido=std.bytes.of_str("${std.json.encode(args)}\n")
+    // One bounded write, below pipe capacity, while the worker awaits a request.
+    if pedido.len()>65536 || !registro_abrir(mut r) {return []}
+    let escrito=VideoReadOut {}
+    if VideoWin.escrever(r.entrada,pedido,pedido.len().to_u32(),mut escrito,0)==0 || escrito.bytes.to_u64()!=pedido.len() {
+        registro_fechar(mut r)
+        return []
+    }
+    let prazo=VideoWin.relogio()+10000
+    let estado:Vec<u8>=[0]
+    if !registro_receber(r.pipe,mut estado.items.slice_mut(0,1),prazo) {
+        registro_fechar(mut r)
+        return []
+    }
+    if estado[0]==0 {return []}
+    let bytes:Vec<u8>=Vec.filled(n*4,0)
+    if estado[0]!=1 || !registro_receber(r.pipe,mut bytes.items.slice_mut(0,bytes.len()),prazo) {
+        registro_fechar(mut r)
+        return []
+    }
+    move bytes
+}
+

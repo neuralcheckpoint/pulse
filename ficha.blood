@@ -1,0 +1,271 @@
+namespace motor
+
+priv struct FichaLinha {titulo:str="",texto:str,tipo:u64=0,no:str=""}
+priv struct FichaTag {chave:str,valor:str}
+priv struct FichaGeracao {
+    aberta:bool=false, arquivo:str="", aviso:str="", linhas:Vec<FichaLinha>=[], workflow:str="",prompt:str="",
+    inicio:u64=0, handle:u64=0, prazo:u64=0, dados:Vec<u8>=[],
+}
+
+priv fn ficha_json(texto:str)->std.json.Value {std.json.Value.parse(texto) ?? .Null}
+
+priv fn ficha_tag(tags:Vec<FichaTag>,nome:str)->std.json.Value {
+    for tag in tags {
+        if std.text.eq_ignore_ascii_case(tag.chave,nome) {return ficha_json(tag.valor)}
+    }
+    .Null
+}
+
+priv fn ficha_subjson(v:std.json.Value)->std.json.Value {
+    if v.as_str() is .Some(s) {
+        let dentro=ficha_json(s)
+        if !(dentro is .Null) {return dentro}
+    }
+    v.clone()
+}
+
+priv fn ficha_resumir(prompt:std.json.Value)->Vec<FichaLinha> {
+    let linhas:Vec<FichaLinha>=[]
+    let .Object {keys,values}=prompt else {return linhas}
+    let ordem:Vec<(u64,str,u64)>=[]
+    for i in 0..keys.len() {
+        let nome=keys.get(i)
+        ordem.push((std.num.parse_u64(nome) ?? std.u64.MAX,nome.clone(),i))
+    }
+    ordem.sort_by {a,b=>if a.0==b.0 {std.text.cmp(a.1,b.1)} else {a.0.cmp(b.0)}}
+    let modelos:Vec<str>=[]
+    for item in ordem {
+        let no=values.get(item.2)
+        let titulo=json_texto(json_campo(no,"_meta"),"title")
+        let classe=json_texto(no,"class_type")
+        let nome=if !titulo.is_empty() {titulo} else if !classe.is_empty() {classe} else {item.1.clone()}
+        let .Object {keys:entradas,values:dados}=json_campo(no,"inputs") else {continue}
+        for i in 0..entradas.len() {
+            let chave=entradas.get(i)
+            let dado=dados.get(i)
+            let literal=match dado {.Str {value}=>value.clone(),.Number {value}=>value.text.clone(),_=>""}
+            if literal.trim().is_empty() {continue}
+            let minusculo=std.text.ascii_lower_str(literal)
+            if (chave=="text" || chave.contains("prompt")) && dado is .Str {..} {
+                linhas.push(FichaLinha {titulo:nome.clone(),texto:literal.clone(),tipo:1})
+            } else if chave.contains("seed") && dado is .Number {..} {
+                linhas.push(FichaLinha {titulo:"Seed · $nome",texto:literal.clone(),tipo:2,no:nome.clone()})
+            } else if minusculo.ends_with(".safetensors") || minusculo.ends_with(".ckpt") ||
+                minusculo.ends_with(".gguf") || minusculo.ends_with(".pth") {
+                if !modelos.contains(literal) {
+                    modelos.push(literal.clone())
+                    linhas.push(FichaLinha {titulo:"Modelo",texto:literal.clone(),tipo:3})
+                }
+            } else if ficha_parametro(chave) {
+                linhas.push(FichaLinha {titulo:chave.clone(),texto:literal.clone(),tipo:4})
+            }
+        }
+    }
+    linhas
+}
+
+priv fn ficha_parametro(chave:str)->bool {
+    match chave {
+        "steps"=>true,"cfg"=>true,"sampler_name"=>true,"scheduler"=>true,"denoise"=>true,
+        "width"=>true,"height"=>true,"length"=>true,"frame_rate"=>true,_=>false,
+    }
+}
+
+priv fn ficha_dos_tags(mut f:FichaGeracao,tags:Vec<FichaTag>) {
+    let p=ficha_tag(tags,"prompt")
+    let w=ficha_tag(tags,"workflow")
+    let c=ficha_tag(tags,"comment")
+    let prompt=ficha_subjson(if p is .Null {json_campo(c,"prompt")} else {p})
+    let workflow=ficha_subjson(if w is .Null {json_campo(c,"workflow")} else {w})
+    if prompt is .Null && workflow is .Null {f.aviso="Sem dados do ComfyUI no arquivo.";return}
+    f.linhas=ficha_resumir(prompt)
+    if !(prompt is .Null) {f.prompt=std.json.encode(prompt)}
+    if !(workflow is .Null) {f.workflow=std.json.encode(workflow)}
+    if f.linhas.is_empty() && !f.workflow.is_empty() {f.aviso="Workflow do ComfyUI disponível."}
+}
+
+priv fn ficha_tags_video(texto:str)->Vec<FichaTag> {
+    let tags:Vec<FichaTag>=[]
+    let j=ficha_json(texto)
+    if json_campo(json_campo(j,"format"),"tags") is .Object {keys,values} {
+        for i in 0..keys.len() {
+            if values.get(i).as_str() is .Some(v) {tags.push(FichaTag {chave:keys.get(i).clone(),valor:move v})}
+        }
+    }
+    tags
+}
+
+priv fn ficha_zero(d:[u8],inicio:u64)->Option<u64> {
+    for i in inicio..d.len {if d[i]==0 {return .Some(i)}}
+    .None
+}
+
+priv fn ficha_tag_png(d:[u8],internacional:bool)->Option<FichaTag> {
+    let .Some(z)=ficha_zero(d,0) else {return .None}
+    let chave=std.text.from_utf8_slice(d[0..z]) ?? return .None
+    let inicio=z+1
+    if internacional {
+        if inicio+2>d.len || d[inicio]!=0 || d[inicio+1]!=0 {return .None}
+        let .Some(idioma)=ficha_zero(d,inicio+2) else {return .None}
+        let .Some(traduzida)=ficha_zero(d,idioma+1) else {return .None}
+        inicio=traduzida+1
+    }
+    let valor=std.text.from_utf8_slice(d[inicio..d.len]) ?? return .None
+    .Some(FichaTag {chave,valor})
+}
+
+priv fn ficha_be32(d:[u8])->u64 {
+    ((d[0].to_u64()<<24)|(d[1].to_u64()<<16)|(d[2].to_u64()<<8)|d[3].to_u64())
+}
+
+// Skip image data with positioned reads, keeping only the ComfyUI text chunks.
+priv fn ficha_png(path:str)->Option<Vec<FichaTag>> needs {std.sys.Fs} {
+    try {
+        let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer {let _=std.sys.Fs.close(move fd) ?? ()}
+        let meta=std.sys.Fs.stat_fd(fd)?
+        if !(meta.kind is .File) || meta.len<8 {return .None}
+        let cab=std.bytes.Bytes.new()
+        if std.sys.Fs.read_at(fd,0,8,mut cab)?!=8 {return .None}
+        let s=cab.view_of()
+        if ficha_be32(s[0..4])!=0x89504e47 || ficha_be32(s[4..8])!=0x0d0a1a0a {return .None}
+        let tags:Vec<FichaTag>=[]
+        let pos:u64=8
+        let orcamento:u64=16777216
+        let blocos:u64=0
+        while pos+12<=meta.len && blocos<65536 {
+            cab.clear()
+            if std.sys.Fs.read_at(fd,pos,8,mut cab)?!=8 {break}
+            let b=cab.view_of()
+            let n=ficha_be32(b[0..4])
+            let tipo=ficha_be32(b[4..8])
+            if n>meta.len-pos-12 || tipo==0x49454e44 {break}
+            if (tipo==0x74455874 || tipo==0x69545874) && n<=orcamento {
+                let dados=std.bytes.Bytes.new()
+                if std.sys.Fs.read_at(fd,pos+8,n,mut dados)?!=n {break}
+                orcamento-=n
+                if ficha_tag_png(dados.view_of(),tipo==0x69545874) is .Some(t) {tags.push(move t)}
+            }
+            pos+=n+12
+            blocos+=1
+        }
+        .Some(move tags)
+    } catch {std.sys.IoError {..}=>.None}
+}
+
+priv fn ficha_cancelar(mut f:FichaGeracao) needs {VideoWin} {
+    if f.handle!=0 {video_stop(f.handle)}
+    f.handle=0
+    f.dados.clear()
+}
+
+priv fn ficha_fechar(mut f:FichaGeracao) needs {VideoWin} {
+    if f.handle!=0 {f.arquivo="";ficha_cancelar(mut f)}
+    f.aberta=false
+}
+
+// Start once per media path, then drain ffprobe without blocking the paint loop.
+priv fn ficha_atualizar(mut f:FichaGeracao,arquivo:str)->bool needs {std.sys.Fs,VideoWin} {
+    if !f.aberta {return false}
+    if f.arquivo!=arquivo {
+        ficha_cancelar(mut f)
+        f.arquivo=arquivo.clone()
+        f.aviso=""
+        f.linhas.clear()
+        f.workflow=""
+        f.prompt=""
+        f.inicio=0
+        if arquivo.is_empty() {return true}
+        let min=std.text.ascii_lower_str(arquivo)
+        if min.ends_with(".exr") {f.aviso="EXR: ficha de geração indisponível.";return true}
+        if min.ends_with(".png") {
+            if ficha_png(arquivo) is .Some(tags) {ficha_dos_tags(mut f,tags)}
+            else {f.aviso="Não foi possível ler os metadados do PNG."}
+            return true
+        }
+        if !arquivo_serie(arquivo) {f.aviso="Não foi possível ler a mídia.";return true}
+        f.handle=video_spawn("ffprobe.exe",["-v","error","-protocol_whitelist","file","-show_entries","format_tags","-of","json","-i",arquivo.clone()])
+        if f.handle==0 {f.aviso="Não foi possível iniciar o ffprobe.";return true}
+        f.prazo=VideoWin.relogio()+5000
+        f.aviso="Lendo metadados…"
+        return true
+    }
+    if f.handle==0 {return false}
+    let fim=video_saida(f.handle)
+    let bloco:Vec<u8>=Vec.filled(65536,0)
+    let n=video_pipe_disponivel(f.handle,mut bloco)
+    f.dados.push_bytes(bloco.view_of()[0..n])
+    if VideoWin.relogio()>=f.prazo || f.dados.len()>16777216 {
+        ficha_cancelar(mut f)
+        f.aviso="Tempo ou tamanho máximo dos metadados excedido."
+        return true
+    }
+    if n!=0 {return false}
+    let .Some(ok)=fim else {return false}
+    let texto=std.text.from_utf8_slice(f.dados.view_of()) ?? ""
+    ficha_cancelar(mut f)
+    f.aviso=""
+    if ok {ficha_dos_tags(mut f,ficha_tags_video(texto))}
+    else {f.aviso="Não foi possível ler os metadados com ffprobe."}
+    true
+}
+
+priv fn ficha_rolar(mut f:FichaGeracao,subir:bool) {
+    if subir {if f.inicio>0 {f.inicio-=1}}
+    else if f.inicio+1<f.linhas.len() {f.inicio+=1}
+}
+
+priv fn ficha_pintar(dc:u64,f:FichaGeracao,x:i32,y:i32,w:i32,h:i32) needs {Win,BarraWin} {
+    if !f.aberta || w<48 || h<32 {return}
+    let salvo=BarraWin.salvar(dc)
+    defer {if salvo!=0 {let _=BarraWin.restaurar(dc,salvo)}}
+    Win.limitar(dc,x,y,x+w,y+h)
+    barra_ret(dc,BARRA_MOLDURA,x,y,w,h)
+    barra_ret(dc,BARRA_LINHA,x,y,1,h)
+    let fonte=barra_fonte("Segoe UI",14)
+    let anterior=if fonte!=0 {BarraWin.selecionar(dc,fonte)} else {0}
+    barra_texto(dc,"FICHA",BARRA_FRACO,x+12,y+4,w-24,22,0)
+    barra_texto(dc,"P",BARRA_FRACO,x+12,y+4,w-24,22,2)
+    let topo=y+28
+    if !f.aviso.is_empty() {
+        barra_texto(dc,f.aviso,BARRA_TEXTO,x+12,topo,w-24,22,0x8800)
+        topo+=24
+    }
+    for i in f.inicio..f.linhas.len() {
+        if topo+30>y+h {break}
+        let item=f.linhas[i]
+        barra_texto(dc,item.titulo,BARRA_FRACO,x+12,topo,w-24,19,0x8800)
+        let texto=barra_utf16(item.texto)
+        let ret:Vec<i32>=[x+12,topo+20,x+w-12,y+h]
+        BarraWin.fundo(dc,1)
+        BarraWin.cor_texto(dc,BARRA_TEXTO)
+        let n=std.num.min(texto.len(),32768).to_i32()
+        let altura=BarraWin.texto(dc,texto,n,mut ret,0xc10)
+        ret[2]=x+w-12
+        ret[3]=y+h
+        BarraWin.texto(dc,texto,n,mut ret,0x810)
+        topo+=std.num.max(altura,16)+26
+    }
+    if fonte!=0 {
+        if anterior!=0 {BarraWin.selecionar(dc,anterior)}
+        let _=BarraWin.apagar(fonte)
+    }
+}
+
+test "ficha lê comentário do VideoHelperSuite, resumo literal e workflow" {
+    let prompt="{\"10\":{\"class_type\":\"Sampler\",\"inputs\":{\"seed\":42,\"steps\":20,\"prompt\":[\"3\",0],\"model\":\"peso.GGUF\"}},\"3\":{\"_meta\":{\"title\":\"Luz\"},\"inputs\":{\"text\":\"brilho âmbar\"}}}"
+    let tags=ficha_tags_video("{\"format\":{\"tags\":{\"COMMENT\":\"{\\\"workflow\\\":{\\\"nodes\\\":[]}}\"}}}")
+    tags.push(FichaTag {chave:"PROMPT",valor:prompt})
+    let f=FichaGeracao {}
+    ficha_dos_tags(mut f,tags)
+    assert f.linhas.len()==4 && f.linhas[0].titulo=="Luz" && f.linhas[0].texto=="brilho âmbar"
+    assert f.workflow=="{\"nodes\":[]}"
+}
+
+test "ficha interpreta tEXt e iTXt sem aceitar bloco comprimido" {
+    let t=ficha_tag_png(std.bytes.of_str("prompt\0{}"),false) ?? FichaTag {chave:"",valor:""}
+    assert t.chave=="prompt" && t.valor=="{}"
+    let i=ficha_tag_png(std.bytes.of_str("comment\0\0\0pt\0Comentário\0ação"),true) ?? FichaTag {chave:"",valor:""}
+    assert i.valor=="ação"
+    assert ficha_tag_png(std.bytes.of_str("comment\0\x01\0pt\0\0x"),true) is .None
+}

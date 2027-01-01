@@ -1,0 +1,173 @@
+namespace motor
+
+priv struct LinhaAjuda {tecla:str,acao:str=""}
+
+priv fn atalhos_esquerda(extras:u64,en:bool)->Vec<LinhaAjuda> {
+    let linhas:Vec<LinhaAjuda>=[
+        LinhaAjuda {tecla:traduz(en,"Reprodução","Playback")},
+        LinhaAjuda {tecla:traduz(en,"Espaço","Space"),acao:traduz(en,"Tocar ou pausar","Play or pause")},
+        LinhaAjuda {tecla:"← / →",acao:traduz(en,"Voltar ou avançar 1 quadro","Step one frame")},
+        LinhaAjuda {tecla:"Shift+← / →",acao:traduz(en,"Voltar ou avançar 10 quadros","Step ten frames")},
+        LinhaAjuda {tecla:"Home / End",acao:traduz(en,"Ir à entrada ou à saída","Go to range start or end")},
+        LinhaAjuda {tecla:"I / O",acao:traduz(en,"Marcar entrada ou saída","Mark in or out")},
+        LinhaAjuda {tecla:"[ / ]",acao:traduz(en,"Mudar velocidade","Change speed")},
+        LinhaAjuda {tecla:"M",acao:traduz(en,"Silenciar ou ativar som","Mute or unmute")},
+    ]
+    if (extras&MENU_PASTA)!=0 {
+        linhas.push(LinhaAjuda {tecla:"Shift+PgUp / PgDn",acao:traduz(en,"Vídeo anterior / seguinte na pasta","Previous / next video in folder")})
+    }
+    if (extras&MENU_MONITOR)!=0 {
+        linhas.push(LinhaAjuda {tecla:"F2 / F3",acao:traduz(en,"Modo leve / Estatísticas","Light mode / Stats")})
+        linhas.push(LinhaAjuda {tecla:traduz(en,"Clique no contador","Click counter"),acao:traduz(en,"Alternar tempo e quadros","Toggle time and frames")})
+    }
+    let imagem:Vec<LinhaAjuda>=[
+        LinhaAjuda {tecla:traduz(en,"Imagem","Image")},
+        LinhaAjuda {tecla:traduz(en,"Arrastar / Roda","Drag / Wheel"),acao:traduz(en,"Mover / Zoom sob o cursor","Pan / Zoom around cursor")},
+        LinhaAjuda {tecla:"F / Tab",acao:traduz(en,"Enquadrar / Mostrar só a imagem","Fit to view / Cinema mode")},
+        LinhaAjuda {tecla:"Q / Shift+Q",acao:traduz(en,"Recorte / Área segura","Aspect / Safe guides")},
+        LinhaAjuda {tecla:"R G B A L",acao:traduz(en,"Alternar canal","Toggle channel")},
+        LinhaAjuda {tecla:traduz(en,"1 a 9 / W","1 to 9 / W"),acao:traduz(en,"Diagnóstico / Scopes","Diagnostic views / Scopes")},
+        LinhaAjuda {tecla:"+ / −",acao:traduz(en,"Exposição","Exposure")},
+        LinhaAjuda {tecla:"PgUp / PgDn",acao:traduz(en,"Mudar camada EXR","Switch EXR layer")},
+        LinhaAjuda {tecla:"Shift+L",acao:traduz(en,"Mixer de luzes EXR","EXR light group mixer")},
+        LinhaAjuda {tecla:"K / Shift+K",acao:traduz(en,"Cryptomatte / trocar conjunto","Cryptomatte / Next set")},
+        LinhaAjuda {tecla:traduz(en,"Botão direito","Right-click"),acao:traduz(en,"Abrir menu do visor (Shift+F10)","Open viewer menu (Shift+F10)")},
+    ]
+    for linha in imagem {linhas.push(LinhaAjuda {tecla:linha.tecla.clone(),acao:linha.acao.clone()})}
+    if (extras&MENU_LEGENDA)!=0 {
+        linhas.push(LinhaAjuda {tecla:"Y",acao:traduz(en,"Alternar legendas","Toggle subtitles")})
+    }
+    move linhas
+}
+
+priv fn atalhos_direita(extras:u64,en:bool)->Vec<LinhaAjuda> {
+    let linhas:Vec<LinhaAjuda>=[
+        LinhaAjuda {tecla:traduz(en,"Comparação","Compare")},
+        LinhaAjuda {tecla:"C / Shift+C",acao:traduz(en,"Alternar fonte B / Mudar modo","Toggle source B / Change mode")},
+        LinhaAjuda {tecla:"V / Shift+V",acao:traduz(en,"Alternar versão / Diferença","Toggle version / Difference")},
+        LinhaAjuda {tecla:"Alt+↑ / ↓",acao:traduz(en,"Navegar nas versões","Step through versions")},
+        LinhaAjuda {tecla:traduz(en,"Shift+soltar","Shift+drop"),acao:traduz(en,"Abrir arquivo como fonte B","Open file as source B")},
+        LinhaAjuda {tecla:traduz(en,"Ctrl+1 a 4","Ctrl+1 to 4"),acao:traduz(en,"Guardar quadro no Frame Store","Save frame to Frame Store")},
+        LinhaAjuda {tecla:traduz(en,"Alt+1 a 4","Alt+1 to 4"),acao:traduz(en,"Comparar quadro do Frame Store","Compare Frame Store frame")},
+        LinhaAjuda {tecla:traduz(en,"Ctrl+soltar","Ctrl+drop"),acao:traduz(en,"Carregar referências de início/fim","Load first/last references")},
+        LinhaAjuda {tecla:"U / Shift+U",acao:traduz(en,"Referências / Trocar modo","References / Change mode")},
+        LinhaAjuda {tecla:"H",acao:traduz(en,"Estabilizar no cursor","Stabilize under cursor")},
+        LinhaAjuda {tecla:traduz(en,"Alt+soltar","Alt+drop"),acao:traduz(en,"Montar sequência de planos","Assemble sequence of shots")},
+        LinhaAjuda {tecla:"Ctrl+← / →",acao:traduz(en,"Plano anterior / seguinte","Previous / next shot")},
+        LinhaAjuda {tecla:traduz(en,"Sessão e arquivos","Session and files")},
+        LinhaAjuda {tecla:"Ctrl+S / Ctrl+M",acao:traduz(en,"Salvar sessão / Marcar quadro","Save session / Mark frame")},
+        LinhaAjuda {tecla:"Ctrl+C",acao:traduz(en,"Copiar quadro atual","Copy current frame")},
+        LinhaAjuda {tecla:"Ctrl+Shift+S",acao:traduz(en,"Salvar quadro como PNG","Save frame as PNG")},
+        LinhaAjuda {tecla:"D / Shift+D",acao:traduz(en,"Caneta no quadro / No trecho","Draw on frame / Across range")},
+        LinhaAjuda {tecla:"Ctrl+Z / Del",acao:traduz(en,"Desfazer / Limpar traços","Undo / Clear strokes")},
+        LinhaAjuda {tecla:"Ctrl+Shift+A",acao:traduz(en,"Gerar pacote para o agente","Create agent package")},
+        LinhaAjuda {tecla:"P",acao:traduz(en,"Ficha de geração","Generation info")},
+        LinhaAjuda {tecla:"N",acao:traduz(en,"Alternar nota do cliente","Toggle client note")},
+        LinhaAjuda {tecla:"Shift+A / X",acao:traduz(en,"Aprovar / Reprovar na linhagem","Approve / Reject in lineage")},
+        LinhaAjuda {tecla:traduz(en,"Soltar arquivo","Drop file"),acao:traduz(en,"Abrir mídia ou sessão","Open media or session")},
+    ]
+    if (extras&MENU_TAKES)!=0 {
+        linhas.push(LinhaAjuda {tecla:"T / S / X",acao:traduz(en,"Grade / Favorito / → 90_DESCARTE","Grid / Favorite / → 90_DESCARTE")})
+    }
+    if (extras&MENU_EXPORTAR)!=0 {linhas.push(LinhaAjuda {tecla:"E",acao:traduz(en,"Exportar trecho","Export range")})}
+    if (extras&MENU_CAMERA)!=0 {linhas.push(LinhaAjuda {tecla:traduz(en,"C no .abc","C in .abc"),acao:traduz(en,"Alternar câmera","Switch camera")})}
+    linhas.push(LinhaAjuda {tecla:traduz(en,"Revisão","Review")})
+    linhas.push(LinhaAjuda {tecla:"F4 / F5",acao:traduz(en,"Mudanças / Alertas de QC","Changes / QC alerts")})
+    linhas.push(LinhaAjuda {tecla:"Shift+F5 / F6",acao:traduz(en,"Só graves / Folha dos trechos","Critical only / Range sheet")})
+    linhas.push(LinhaAjuda {tecla:"J / Shift+J",acao:traduz(en,"Loop seguinte / anterior","Next / previous loop")})
+    linhas.push(LinhaAjuda {tecla:traduz(en,"Ctrl/Alt+arrastar","Ctrl/Alt+drag"),acao:traduz(en,"Pedido / Grão (clique limpa)","Request / Grain (click clears)")})
+    linhas.push(LinhaAjuda {tecla:"0",acao:traduz(en,"Checklist de QC","QC checklist")})
+    linhas.push(LinhaAjuda {tecla:traduz(en,"F7 / F8 no QC","F7 / F8 in QC"),acao:traduz(en,"Alerta anterior ou seguinte","Previous or next alert")})
+    move linhas
+}
+
+priv fn atalhos_caixa(a:RetVisor,extras:u64,en:bool)->RetVisor {
+    let largura=std.num.min(a.w-12,824)
+    let linhas=std.num.max(atalhos_esquerda(extras,en).len(),atalhos_direita(extras,en).len()).to_i32()
+    let passo=std.num.min(22,std.num.max(14,(a.h-68)/linhas))
+    let altura=linhas*passo+56
+    RetVisor {x:a.x+(a.w-largura)/2,y:a.y+std.num.max(3,(a.h-altura)/2),w:largura,h:altura}
+}
+
+priv fn atalhos_pintar(dc:u64,a:RetVisor,extras:u64,en:bool) needs {BarraWin} {
+    let esq=atalhos_esquerda(extras,en)
+    let dir=atalhos_direita(extras,en)
+    let r=atalhos_caixa(a,extras,en)
+    let passo=(r.h-56)/std.num.max(esq.len(),dir.len()).to_i32()
+    let guardado=BarraWin.salvar(dc)
+    let fonte=barra_fonte("Segoe UI",13)
+    let titulo=barra_fonte("Segoe UI",17)
+    let mono=barra_fonte("Consolas",13)
+    BarraWin.fundo(dc,1)
+    barra_ret(dc,BARRA_MOLDURA,r.x,r.y,r.w,r.h)
+    visor_contorno(dc,r,BARRA_ATIVO)
+    if titulo!=0 {BarraWin.selecionar(dc,titulo)}
+    barra_texto(dc,traduz(en,"Atalhos do Pulse","Pulse shortcuts"),BARRA_FORTE,r.x+16,r.y+2,r.w-32,35,0)
+    if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+    barra_texto(dc,traduz(en,"Esc / F1 para fechar","Esc / F1 to close"),BARRA_FRACO,r.x+16,r.y+2,r.w-32,35,2)
+    barra_ret(dc,BARRA_LINHA,r.x+16,r.y+38,r.w-32,1)
+    let coluna=(r.w-52)/2
+    let larg_tecla=std.num.min(144,coluna*2/5)
+    for i in 0..2 {
+        let linhas=if i==0 {esq} else {dir}
+        let x=r.x+16+i.to_i32()*(coluna+20)
+        for k in 0..linhas.len() {
+            let l=linhas[k]
+            let y=r.y+46+k.to_i32()*passo
+            if l.acao.is_empty() {
+                if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+                barra_texto(dc,l.tecla,BARRA_FORTE,x,y,coluna,passo,0)
+            } else {
+                if mono!=0 {BarraWin.selecionar(dc,mono)}
+                barra_texto(dc,l.tecla,BARRA_FRACO,x,y,larg_tecla,passo,0)
+                if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+                barra_texto(dc,l.acao,BARRA_TEXTO,x+larg_tecla+8,y,coluna-larg_tecla-8,passo,0)
+            }
+        }
+    }
+    BarraWin.restaurar(dc,guardado)
+    if fonte!=0 {BarraWin.apagar(fonte)}
+    if titulo!=0 {BarraWin.apagar(titulo)}
+    if mono!=0 {let _=BarraWin.apagar(mono)}
+}
+
+
+
+test "Folha F1 cabe com todos os atalhos nos três tamanhos de prova" {
+    provide {Win,BarraWin} {
+        let dc=Win.memoria(0)
+        assert dc!=0
+        defer Win.limpar(dc)
+        let fonte=barra_fonte("Segoe UI",13)
+        let mono=barra_fonte("Consolas",13)
+        assert fonte!=0 && mono!=0
+        let anterior=BarraWin.selecionar(dc,fonte)
+        let larguras:Vec<i32>=[800,960,1280]
+        for largura in larguras {
+            let area=visor_area(largura,620,false,false)
+            let idiomas:Vec<bool>=[false,true]
+            for en in idiomas {
+                let r=atalhos_caixa(area,63,en)
+                assert r.x>=area.x && r.x+r.w<=area.x+area.w
+                assert r.y>=area.y && r.y+r.h<=area.y+area.h
+                let coluna=(r.w-52)/2
+                let tecla=std.num.min(144,coluna*2/5)
+                let esq=atalhos_esquerda(63,en)
+                let dir=atalhos_direita(63,en)
+                for i in 0..2 {
+                    let lista=if i==0 {esq} else {dir}
+                    for l in lista {
+                        BarraWin.selecionar(dc,mono)
+                        assert barra_medir(dc,l.tecla)<=tecla
+                        BarraWin.selecionar(dc,fonte)
+                        assert barra_medir(dc,l.acao)<=coluna-tecla-8
+                    }
+                }
+            }
+        }
+        BarraWin.selecionar(dc,anterior)
+        BarraWin.apagar(fonte)
+        let _=BarraWin.apagar(mono)
+    }
+}
+

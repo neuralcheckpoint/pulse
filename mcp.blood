@@ -1,0 +1,188 @@
+namespace motor
+
+priv extern service McpWin {
+    fn pausa(ms:u32) = "Sleep"
+    fn std_handle(id:u32)->u64 = "GetStdHandle"
+    fn process()->u64 = "GetCurrentProcess"
+    fn duplicate(src:u64,h:u64,dst:u64,mut novo:VideoHandleOut,access:u32,inherit:i32,flags:u32)->i32 = "DuplicateHandle"
+    fn peek(h:u64,buf:u64,size:u32,read:u64,mut available:VideoReadOut,left:u64)->i32 = "PeekNamedPipe"
+    fn write(h:u64,@ptr bytes:[u8],size:u32,mut result:VideoReadOut,overlapped:u64)->i32 = "WriteFile"
+}
+
+priv struct McpEntrada {
+    handle:u64
+    pendente:Vec<u8>
+    fechado:bool = false
+}
+
+priv fn mcp_entrada(ativo:bool)->McpEntrada needs { McpWin } {
+    McpEntrada {handle:if ativo {McpWin.std_handle(0xfffffff6)} else {0},pendente:[]}
+}
+
+priv fn mcp_receber(mut entrada:McpEntrada)->str needs { McpWin, VideoWin } {
+    if entrada.handle == 0 {return ""}
+    let disponivel = VideoReadOut {}
+    if McpWin.peek(entrada.handle,0,0,0,mut disponivel,0) == 0 {entrada.fechado = true;return ""}
+    if disponivel.bytes == 0 {return ""}
+    if disponivel.bytes > 65536 || entrada.pendente.len()+disponivel.bytes.to_u64() > 65536 {
+        entrada.fechado = true
+        return ""
+    }
+    let dados:Vec<u8> = Vec.filled(disponivel.bytes.to_u64(),0)
+    let lidos = VideoReadOut {}
+    if VideoWin.read(entrada.handle,mut dados,disponivel.bytes,mut lidos,0) == 0 {entrada.fechado = true;return ""}
+    entrada.pendente.push_bytes(dados[0..lidos.bytes.to_u64()])
+    let n = entrada.pendente.len()
+    if n == 0 || entrada.pendente[n-1] != 10 {return ""}
+    let linha = std.text.from_utf8_slice(entrada.pendente.view_of()[0..n-1]) ?? ""
+    entrada.pendente.clear()
+    linha
+}
+
+priv fn mcp_escrever(bytes:[u8])->bool needs { McpWin } {
+    let out = McpWin.std_handle(0xfffffff5)
+    let item = VideoReadOut {}
+    let pos:u64 = 0
+    while pos < bytes.len {
+        let n = std.num.min(bytes.len-pos,65536)
+        if McpWin.write(out,bytes[pos..pos+n],n.to_u32(),mut item,0) == 0 || item.bytes == 0 {return false}
+        pos += item.bytes.to_u64()
+    }
+    true
+}
+
+priv fn mcp_responder(tipo:str,dados:[u8])->bool needs { McpWin } {
+    let cab = "$tipo ${dados.len}\n"
+    mcp_escrever(std.bytes.of_str(cab)) && mcp_escrever(dados)
+}
+
+priv fn mcp_ok(texto:str)->bool needs { McpWin } {mcp_responder("OK",std.bytes.of_str(texto))}
+priv fn mcp_erro(texto:str)->bool needs { McpWin } {mcp_responder("ERR",std.bytes.of_str(texto))}
+
+priv fn mcp_citar(s:str)->str {
+    std.json.encode(s)
+}
+
+priv fn mcp_numero(seq:[str],index:u64)->u64 {
+    if seq.len == 0 {return index+1}
+    numero_serie(seq[index])
+}
+
+priv fn mcp_estado(s:Estado,arquivo:str,fonte_b:str,seq:[str],iw:i32,ih:i32)->str {
+    let tocando = if s.tocando {"true"} else {"false"}
+    let a = mcp_citar(arquivo)
+    let b = mcp_citar(fonte_b)
+    let canal = match s.canal {1=>"R",2=>"G",3=>"B",4=>"A",5=>"L",_=>"RGB"}
+    let modo = match s.modo {1=>"cortina",2=>"so B",3=>"diferenca",_=>"nenhum"}
+    let cab = "\"tocando\":$tocando,\"canal\":\"$canal\",\"exposicao\":${s.stops},\"comparacao\":{\"caminho\":$b,\"modo\":\"$modo\",\"cortina\":${s.cortina}}"
+    if s.total == 0 {return "{\"aberto\":null,$cab}"}
+    let q = mcp_numero(seq,s.quadro)
+    let prim = mcp_numero(seq,0)
+    let ult = mcp_numero(seq,s.total-1)
+    "{\"aberto\":{\"arquivo\":$a,\"quadro\":$q,\"primeiro\":$prim,\"ultimo\":$ult,\"total\":${s.total},\"largura\":$iw,\"altura\":$ih,\"fps\":${s.fps}},$cab}"
+}
+
+priv fn mcp_procurar(seq:[str],s:Estado,q:u64)->Option<u64> {
+    if seq.len == 0 {
+        if q > 0 && q <= s.total {return .Some(q-1)}
+        return .None
+    }
+    for k in 0..seq.len {if numero_serie(seq[k]) == q {return .Some(k)}}
+    .None
+}
+
+priv fn mcp_sondar(arquivo:str,largura:i32,altura:i32)->bool needs { VideoWin, std.sys.Fs } {
+    if !arquivo_serie(arquivo) {return false}
+    let inf = sondar(arquivo)
+    if inf.w <= 0 || inf.h <= 0 || inf.total == 0 || inf.w > 16384 || inf.h > 16384 {return false}
+    if largura > 0 && (inf.w != largura || inf.h != altura) {return false}
+    let n = inf.w.to_u64()*inf.h.to_u64()*4
+    if n > 268435456 {return false}
+    let stream = iniciar_video(arquivo,0,inf.fps,inf)
+    if stream == 0 {return false}
+    defer fechar_video(stream)
+    let pixels:Vec<u8> = Vec.filled(n,0)
+    ler_video(stream,mut pixels)
+}
+
+priv fn mcp_segmento(campos:[str],i:u64)->str {
+    if i < campos.len {campos[i].clone()} else {""}
+}
+
+priv fn mcp_pixel(dados:[u8],w:i32,h:i32,x:u64,y:u64)->bool needs { McpWin } {
+    if w <= 0 || h <= 0 || x >= w.to_u64() || y >= h.to_u64() {
+        return mcp_erro("Pixel fora do quadro.")
+    }
+    let idx = ((h.to_u64()-1-y)*w.to_u64()+x)*4
+    if idx+3 >= dados.len {return mcp_erro("O quadro ainda não foi decodificado.")}
+    mcp_ok("{\"x\":$x,\"y\":$y,\"R\":${dados[idx+2]},\"G\":${dados[idx+1]},\"B\":${dados[idx]},\"A\":${dados[idx+3]},\"bits\":8}")
+}
+
+priv fn mcp_exe()->str needs { VideoWin } {
+    let wide:Vec<u16> = Vec.filled(32768,0)
+    let n = VideoWin.module_path(0,mut wide,32768).to_u64()
+    if n == 0 || n >= wide.len() {return ""}
+    std.sys.utf16_slice_to_utf8(wide.view_of()[0..n]) ?? ""
+}
+
+priv fn mcp_std_dup(id:u32,sink:u64)->u64 needs { McpWin } {
+    let h = McpWin.std_handle(id)
+    if h == 0 || h == std.u64.MAX {return sink}
+    let novo = VideoHandleOut {}
+    let p = McpWin.process()
+    if McpWin.duplicate(p,h,p,mut novo,0,1,2) == 0 {return 0}
+    novo.value
+}
+
+priv fn mcp_lancar(modo:str,args:[str])->u8 needs { McpWin, VideoWin, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let exe = mcp_exe()
+    let pasta = std.path.parent_in(.Windows,exe) ?? ""
+    if pasta.is_empty() {return 1}
+    let ponte = std.path.join_in(.Windows,pasta,"pulse_mcp.py")
+    if !arquivo_serie(ponte) {
+        std.sys.Stdio.eprintln("Pulse MCP: pulse_mcp.py precisa estar ao lado do executável.")
+        return 1
+    }
+    let python = ""
+    let env = std.sys.Env.var("PATH") ?? ""
+    for dir in env.split(";") {
+        if dir.len() < 3 || dir.byte(1) != ':' || (dir.byte(2) != 92 && dir.byte(2) != 47) {continue}
+        let candidato = std.path.join_in(.Windows,dir,"python.exe")
+        if arquivo_serie(candidato) {python = candidato;break}
+    }
+    if python.is_empty() {
+        std.sys.Stdio.eprintln("Pulse MCP: python.exe precisa estar no PATH.")
+        return 1
+    }
+    let params:Vec<str> = ["-I","-B",ponte,modo.clone(),exe]
+    for arg in args {params.push(arg.clone())}
+    let wide = std.sys.utf8_to_utf16_nul(std.sys.win_build_command_line(python,params))
+    let security = VideoSecurity {}
+    let sink = VideoWin.open(std.sys.utf8_to_utf16_nul("NUL"),3221225472,3,security,3,0,0)
+    if sink == std.u64.MAX {return 1}
+    defer {let _ = VideoWin.close(sink)}
+    let input = mcp_std_dup(0xfffffff6,sink)
+    let out = mcp_std_dup(0xfffffff5,sink)
+    let err = mcp_std_dup(0xfffffff4,sink)
+    defer {
+        if input != sink && input != 0 {let _ = VideoWin.close(input)}
+        if out != sink && out != 0 {let _ = VideoWin.close(out)}
+        if err != sink && err != 0 {let _ = VideoWin.close(err)}
+    }
+    if input == 0 || out == 0 || err == 0 {return 1}
+    let startup = VideoStartup {input:input,output:out,error:err}
+    let child = VideoProcessOut {}
+    if VideoWin.spawn(0,mut wide.items.slice_mut(0,wide.len()),0,0,1,134217728,0,0,startup,mut child) == 0 {return 1}
+    let _ = VideoWin.close(child.thread)
+    defer {let _ = VideoWin.close(child.process)}
+    if VideoWin.wait(child.process,0xffffffff) != 0 {return 1}
+    let status = VideoReadOut {}
+    if VideoWin.status(child.process,mut status) == 0 || status.bytes != 0 {return 1}
+    0
+}
+
+test "MCP preserva campos vazios e escapa caminho" {
+    let args = "vista\t\t0.7".split("\t")
+    assert args.len() == 3 && mcp_segmento(args,1) == "" && mcp_segmento(args,2) == "0.7"
+    assert mcp_citar("G:\\a.exr") == "\"G:\\\\a.exr\""
+}

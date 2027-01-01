@@ -1,0 +1,114 @@
+namespace motor
+
+// Reference scheduling and prefetch formulas from the Rust player.
+
+priv fn transporte_acumular(acumulado: f64, delta: f64) -> f64 {
+    acumulado + (if delta < 0.1 { delta } else { 0.1 })
+}
+
+priv fn transporte_proximo(atual: u64, ini: u64, fim: u64, emenda: bool) -> u64 {
+    if atual < fim { return atual + 1 }
+    if emenda { std.u64.MAX } else { ini }
+}
+
+priv fn transporte_capacidade(
+    principal: u64, partes: u64, bytes: u64, falhas: u64, janela: u64,
+    longo: bool, tocando: bool, fps: f64,
+) -> u64 {
+    let quadros = if bytes == 0 { 1 + falhas } else { std.num.max(2, principal / partes / bytes) }
+    let capacidade = std.num.min(quadros, janela)
+    if !longo { return capacidade }
+    let segundos = if tocando { 4.0 } else { 1.0 }
+    std.num.min(capacidade, std.num.max(2, quadros_inteiros(fps * segundos)))
+}
+
+priv fn circular(quadro: u64, base: u64, tam: u64) -> u64 {
+    if quadro >= base { quadro - base } else { tam - (base - quadro) }
+}
+
+priv fn transporte_distancia(quadro: u64, atual: u64, ini: u64, fim: u64, total: u64) -> u64 {
+    if quadro == atual { return 0 }
+    let tam = fim - ini + 1
+    if na_faixa(quadro, ini, fim) {
+        if na_faixa(atual, ini, fim) { return circular(quadro, atual, tam) }
+        return 1 + quadro - ini
+    }
+    tam + circular(quadro, atual, total)
+}
+
+priv fn transporte_limite_lote(capacidade: u64) -> u64 {
+    capacidade + 8
+}
+
+priv fn transporte_adiante(capacidade: u64, tam: u64, video: bool, tocando: bool, leve: bool, fps: f64) -> u64 {
+    if video && tocando && !(leve && tam <= capacidade) {
+        return std.num.max(2, std.num.min(capacidade, quadros_inteiros(fps * 3.0)))
+    }
+    capacidade
+}
+
+priv fn transporte_qtd_busca(tam: u64, adiante: u64, fora: bool) -> u64 {
+    let reserva: u64 = if fora { 1 } else { 0 }
+    std.num.min(tam, std.u64.saturating_sub(adiante, reserva))
+}
+
+priv fn transporte_inicio_leitura(video: bool, primeiro: u64, atual: u64, ini: u64) -> u64 {
+    if video && primeiro < atual { ini } else { atual }
+}
+
+priv fn transporte_janela_video(video: bool, inicio: u64, ini: u64, fim: u64, adiante: u64) -> u64 {
+    if video && na_faixa(inicio, ini, fim) { std.num.min(adiante, fim + 1 - inicio) } else { adiante }
+}
+
+test "atraso de vídeo não é seek, inclusive com mais de meio segundo ou cache vazio" {
+    let alvo=transporte_alvo_audio(5.5,30.0)
+    assert alvo==165
+    assert !transporte_moveu(120,120,true,120)
+    assert !transporte_moveu(alvo,alvo,true,alvo)
+    assert transporte_moveu(alvo,121,true,alvo)
+    assert transporte_moveu(121,121,true,alvo)
+    assert !transporte_moveu(121,121,false,alvo)
+}
+
+test "relógio usa amostras tocadas e distingue volta e emenda" {
+    assert transporte_alvo_audio(0.99999, 24.0) == 24
+    assert transporte_acordar_audio(23, 0.875, 24.0, 2.0) == 0.0625
+    assert transporte_acao_fim(24, 24, true) == 0
+    assert transporte_acao_fim(25, 24, false) == 1
+    assert transporte_acao_fim(25, 24, true) == 2
+}
+
+test "referência Rust acumula tempo e retorna sentinela na emenda" {
+    assert transporte_acumular(0.0, 0.2) == 0.1
+    assert transporte_proximo(11, 8, 12, true) == 12
+    assert transporte_proximo(12, 8, 12, false) == 8
+    assert transporte_proximo(12, 8, 12, true) == std.u64.MAX
+}
+
+test "transporte capacidade divide memória por shot e abre após falhas" {
+    assert transporte_capacidade(200000, 2, 100, 8, 700, true, true, 25.0) == 100
+    assert transporte_capacidade(200000, 2, 100, 8, 700, true, false, 25.0) == 25
+    assert transporte_capacidade(100, 2, 100, 8, 700, false, false, 25.0) == 2
+    assert transporte_capacidade(100, 2, 0, 8, 700, false, false, 25.0) == 9
+    assert transporte_capacidade(100, 2, 0, 8, 4, false, false, 25.0) == 4
+    assert transporte_limite_lote(25) == 33
+}
+
+test "transporte prefetch roda dentro do in e out e deixa o resto por último" {
+    assert transporte_distancia(11, 11, 8, 12, 20) == 0
+    assert transporte_distancia(12, 11, 8, 12, 20) == 1
+    assert transporte_distancia(8, 11, 8, 12, 20) == 2
+    assert transporte_distancia(7, 11, 8, 12, 20) == 21
+    assert transporte_distancia(8, 13, 8, 12, 20) == 1
+    assert transporte_distancia(12, 13, 8, 12, 20) == 5
+    assert transporte_adiante(100, 100, true, true, false, 25.0) == 75
+    assert transporte_adiante(100, 100, true, true, true, 25.0) == 100
+    assert transporte_adiante(1, 100, true, true, false, 25.0) == 2
+    assert transporte_qtd_busca(40, 50, true) == 40
+    assert transporte_qtd_busca(40, 20, true) == 19
+    assert transporte_qtd_busca(40, 0, true) == 0
+    assert transporte_inicio_leitura(true, 8, 11, 8) == 8
+    assert transporte_inicio_leitura(true, std.u64.MAX, 11, 8) == 11
+    assert transporte_janela_video(true, 11, 8, 12, 75) == 2
+    assert transporte_janela_video(true, 13, 8, 12, 75) == 75
+}

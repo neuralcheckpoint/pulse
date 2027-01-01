@@ -1,0 +1,41 @@
+namespace motor
+
+// O buffer contém somente a saída da última apresentação. Análises usam a fonte.
+priv struct RenderPulse {
+    rota:i32=0, tela:Vec<u8>=[], usado:bool=false,
+}
+
+priv fn render_rota(pedido:str,interativo:bool)->i32 {
+    match pedido {
+        "cpu"=>0, "gpu"=>1, "warp"=>2,
+        _=>if interativo {1} else {0}
+    }
+}
+
+priv fn render_tamanho(w:i32,h:i32)->u64 {
+    if w<=0 || h<=0 || w>16384 || h>16384 {return 0}
+    let area=w.to_u64()*h.to_u64()
+    if area>33554432 {return 0}
+    area*4
+}
+
+priv fn render_imagem(mut ctx:RenderPulse,dc:u64,pixels:[u8],b:[u8],r:RetVisor,iw:i32,ih:i32,
+                      canal:u64,stops:f64,diag:u64,modo:u64,cortina:f64)->bool needs {Win} {
+    let n=render_tamanho(r.w,r.h)
+    if ctx.rota==0 || n==0 || pixels.len==0 || render_tamanho(iw,ih)!=pixels.len ||
+       (modo!=0 && pixels.len!=b.len) || modo>3 || diag==5 {return false}
+    if ctx.tela.len()!=n {ctx.tela=Vec.filled(n,0)}
+    let flags:i32=if ctx.rota==2 {1} else {0}
+    let ok=Win.gpu(pixels,iw,ih,mut ctx.tela,r.w,r.h,canal.to_i32(),stops,diag.to_i32(),modo.to_i32(),b,cortina,flags)
+    if ok!=1 {return false}
+    ctx.usado=imagem(dc,ctx.tela,r.x,r.y,r.w,r.h,r.w,r.h)
+    ctx.usado
+}
+
+test "render distingue CPU, D3D11 e emulador de teste" {
+    assert render_rota("",false)==0 && render_rota("auto",true)==1
+    assert render_rota("gpu",false)==1 && render_rota("warp",true)==2
+    assert render_rota("cpu",true)==0
+    assert render_tamanho(3840,2160)==33177600
+    assert render_tamanho(-1,0)==0 && render_tamanho(16384,16384)==0
+}

@@ -1,0 +1,8 @@
+Package {
+ name: "motor"
+ entry: "motor.main"
+ ffi: Ffi {
+ symbols: ["*"]
+ windows: Link { lib_dirs: ["vendor"], libs: ["pulsegpu","kernel32","user32","gdi32","shell32","comdlg32","winmm","msvcrt"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+ }
+}

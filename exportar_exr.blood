@@ -1,0 +1,74 @@
+namespace motor
+
+pub fn exportar_exr_iniciar(mut e: Exportacao, origem: str, seq: Vec<str>, ini: u64, fim: u64,
+    meta: VideoInfo, camada: str, stops: f64, cor: ExrCor, destino: str) -> bool
+    needs { VideoWin, std.sys.Fs } {
+    exportar_exr_iniciar_mix(mut e,origem,seq,ini,fim,meta,camada,stops,cor,destino,"")
+}
+
+priv fn exportar_exr_iniciar_mix(mut e: Exportacao, origem: str, seq: Vec<str>, ini: u64, fim: u64,
+    meta: VideoInfo, camada: str, stops: f64, cor: ExrCor, destino: str, mix:str) -> bool
+    needs { VideoWin, std.sys.Fs } {
+    if !e.pronta { return false }
+    e = Exportacao { caminho: destino.clone() }
+    if destino.is_empty() || destino.contains("\0") || ini > fim || meta.w < 1 || meta.h < 1 ||
+        !std.f64.is_finite(meta.fps) || meta.fps <= 0.0 ||
+        (seq.is_empty() && (fim != 0 || origem.is_empty())) || (!seq.is_empty() && fim >= seq.len()) {
+        e.erro = "Origem EXR, destino ou intervalo inválido."
+        return false
+    }
+    let ponte = fila_ponte_path()
+    if ponte.is_empty() {
+        e.erro = "Não foi possível localizar a ponte EXR."
+        return false
+    }
+    e.temporario = exportar_temporario(destino)
+    if e.temporario.is_empty() {
+        e.erro = "O destino deve ser um arquivo novo em uma pasta existente."
+        return false
+    }
+    let roteiro = "${e.temporario}.txt"
+    let ok = try {
+        let fd = std.sys.Fs.open(roteiro, .CreateNew)?
+        e.roteiro = roteiro.clone()
+        let escreveu = try {
+            for i in ini..fim + 1 {
+                let linha = if seq.is_empty() { "$origem\n" } else { "${seq[i]}\n" }
+                std.sys.Fs.write_all(fd, linha)?
+            }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close(move fd)?
+        escreveu
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        exportar_apagar(e.temporario)
+        exportar_apagar(e.roteiro)
+        e.erro = "Não foi possível preparar a lista de quadros EXR."
+        return false
+    }
+    let script = "${ponte[0..ponte.len()-8]}exr_exportar.py"
+    let ganho = if std.f64.is_nan(stops) { 0.0 } else { std.f64.clamp(stops, -64.0, 64.0) }
+    let args: Vec<str> = ["-B", "-X", "utf8", script, roteiro, camada.clone(), "$ganho",
+        "${meta.w}", "${meta.h}", if cor.desligada { "1" } else { "0" }, cor.config.clone(),
+        cor.entrada.clone(), cor.display.clone(), cor.view.clone(), cor.look.clone()]
+    if !mix.is_empty() {args.push("--mix");args.push(mix.clone())}
+    for arg in ["-v", "error", "-xerror", "-nostdin", "-y", "-f", "rawvideo", "-pixel_format", "bgra",
+        "-video_size", "${meta.w}x${meta.h}", "-framerate", "${meta.fps}", "-i", "pipe:0",
+        "-vf", EXPORTAR_FILTRO, "-an"] {args.push(arg.clone())}
+    exportar_opcoes(mut args)
+    args.push("file:${e.temporario}")
+    e.job=video_job_criar()
+    if e.job!=0 {e.handle=video_spawn_com_job("python.exe",args,e.job)}
+    if e.handle == 0 {
+        let _=video_job_fechar(e.job)
+        e.job=0
+        exportar_apagar(e.temporario)
+        exportar_apagar(e.roteiro)
+        e.erro = "Não foi possível iniciar a exportação EXR."
+        return false
+    }
+    e.pronta = false
+    e.total = fim - ini + 1
+    true
+}

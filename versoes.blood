@@ -1,0 +1,159 @@
+namespace motor
+
+priv fn fim_numerico(nome: str, fim: u64) -> u64 {
+ let inicio = fim
+ while inicio > 0 && digito_serie(nome.byte(inicio-1)) {inicio -= 1}
+ inicio
+}
+
+priv fn versao_nome(nome: str, arquivo: bool) -> str {
+ let fim = nome.len()
+ if arquivo {
+    let ponto = fim
+    while ponto > 0 && nome.byte(ponto-1) != '.' {ponto -= 1}
+    if ponto > 1 {fim = ponto-1}
+    let inicio = fim_numerico(nome,fim)
+    if inicio > 0 && inicio < fim && nome.byte(inicio-1) == '.' {fim = inicio-1}
+ }
+ let inicio = fim_numerico(nome,fim)
+ if inicio == 0 || inicio == fim {return ""}
+ let v = nome.byte(inicio-1)
+ if v != 'v' && v != 'V' {return ""}
+ if inicio > 1 {
+    let sep = nome.byte(inicio-2)
+    if sep != '_' && sep != '-' && sep != '.' {return ""}
+ }
+ nome[inicio..fim]
+}
+
+priv fn versao_caminho(caminho: str) -> str {
+ let partes = caminho.replace("\\","/").split("/")
+ let n = partes.len()
+ for d in 0..std.num.min(4,n) {
+    let digitos = versao_nome(partes[n-1-d],d == 0)
+    if !digitos.is_empty() {return digitos.clone()}
+ }
+ ""
+}
+
+priv fn caminho_com_versao(caminho: str, anterior: str, proxima: str) -> str {
+ if anterior.is_empty() {return caminho.clone()}
+ let buffer: Vec<u8> = []
+ let i:u64 = 0
+ while i < caminho.len() {
+    let v = caminho.byte(i)
+    buffer.push(v)
+    i += 1
+    if v != 'v' && v != 'V' {continue}
+    let fim = i+anterior.len()
+    if fim <= caminho.len() && caminho[i..fim] == anterior &&
+       (fim == caminho.len() || !digito_serie(caminho.byte(fim))) {
+        buffer.push_bytes(std.bytes.of_str(proxima))
+        i = fim
+    }
+ }
+ std.text.from_utf8_slice(buffer.view_of()) ?? ""
+}
+
+priv fn versao_texto(n: u64, largura: u64) -> str {
+ let digitos = "$n"
+ let cheio = digitos.clone()
+ for _ in digitos.len()..std.num.max(digitos.len(),largura) {cheio = "0$cheio"}
+ cheio
+}
+
+priv fn versoes_qc(caminho:str)->(Option<str>,Vec<str>) needs {std.sys.Fs} {
+ let nomes:Vec<str>=[]
+ let digitos=versao_caminho(caminho)
+ let n=std.num.parse_u64(digitos) ?? return (.None,move nomes)
+ if n>4294967295 {return (.None,move nomes)}
+ let solta=digitos.byte(0)!='0' || digitos.len()==1
+ for v in 0u64..1000 {
+    let cheia=versao_texto(v,digitos.len())
+    let curta="$v"
+    if v==n || arquivo_serie(caminho_com_versao(caminho,digitos,cheia)) ||
+        (solta && cheia!=curta && arquivo_serie(caminho_com_versao(caminho,digitos,curta))) {
+       nomes.push("v${versao_texto(v,3)}")
+    }
+ }
+ (.Some("v${versao_texto(n,3)}"),move nomes)
+}
+
+priv fn versao_vizinha(caminho: str, adiante: bool) -> str needs { std.sys.Fs } {
+ let atual = versao_caminho(caminho)
+ let n = std.num.parse_u64(atual) ?? 1000
+ if n > 999 {return ""}
+ let limite = if adiante {999-n} else {n}
+ for i in 0..limite {
+    let v = if adiante {n+i+1} else {n-i-1}
+    let cheia = versao_texto(v,atual.len())
+    let destino = caminho_com_versao(caminho,atual,cheia)
+    if arquivo_serie(destino) {return destino}
+    let curta = "$v"
+    if atual.byte(0) != '0' && cheia != curta {
+       let solta = caminho_com_versao(caminho,atual,curta)
+       if arquivo_serie(solta) {return solta}
+    }
+ }
+ ""
+}
+
+// Return the operation before generic player key handling.
+priv fn atalho_versao(k: u64, shift: bool, alt: bool) -> u64 {
+ if k == 86 && !alt {return if shift {2} else {1}}
+ if alt && k == 40 {return 3}
+ if alt && k == 38 {return 4}
+ 0
+}
+
+priv fn destino_versao(arquivo: str, reserva: str, acao: u64) -> str needs { std.sys.Fs } {
+ if acao == 1 && !reserva.is_empty() && arquivo_serie(reserva) {return reserva.clone()}
+ versao_vizinha(arquivo,acao == 4)
+}
+
+test "versão vem do sufixo do arquivo ou dos três primeiros ancestrais" {
+ assert versao_caminho("C:/comp_v012/plano_v011.1050.exr") == "011"
+ assert versao_caminho("C:/comp_V012/plano.1050.exr") == "012"
+ assert versao_caminho("C:/v12/a/b/c/plano.exr") == ""
+ assert versao_caminho("plano_v002_1080p.mp4") == ""
+ assert versao_caminho("planoV002.mp4") == ""
+ assert caminho_com_versao("C:/render_v012/é_V012.1012.exr","012","009") == "C:/render_v009/é_V009.1012.exr"
+ assert caminho_com_versao("C:/v0123/v012/a_v012.mp4","012","009") == "C:/v0123/v009/a_v009.mp4"
+ assert versao_texto(9,3) == "009"
+ assert versao_texto(120,2) == "120"
+}
+
+test "atalhos de versão distinguem A/B, diferença e passo" {
+ assert atalho_versao(86,false,false) == 1
+ assert atalho_versao(86,true,false) == 2
+ assert atalho_versao(40,false,true) == 3
+ assert atalho_versao(38,false,true) == 4
+ assert atalho_versao(40,false,false) == 0
+}
+
+test "V volta pela reserva e Alt percorre versões que existem" {
+ provide { std.sys.MemFs } {
+    std.sys.Fs.write("/plano_v9.mov",[0u8])?
+    std.sys.Fs.write("/plano_v12.mov",[0u8])?
+    std.sys.Fs.write("/plano_v14.mov",[0u8])?
+    let atual = "/plano_v12.mov"
+    let outra = destino_versao(atual,"",atalho_versao(86,false,false))
+    assert outra == "/plano_v9.mov"
+    assert destino_versao(outra,atual,atalho_versao(86,false,false)) == atual
+    assert destino_versao(atual,outra,atalho_versao(38,false,true)) == "/plano_v14.mov"
+    assert destino_versao("/plano_v14.mov",outra,atalho_versao(40,false,true)) == atual
+    assert destino_versao("/plano_v14.mov",atual,atalho_versao(38,false,true)) == ""
+ }
+}
+
+test "QC lista versões existentes em ordem e mantém o número do arquivo aberto" {
+ provide {std.sys.MemFs} {
+    std.sys.Fs.write("/plano_v9.mov",[0u8])?
+    std.sys.Fs.write("/plano_v010.mov",[0u8])?
+    std.sys.Fs.write("/plano_v12.mov",[0u8])?
+    let (agora,nomes)=versoes_qc("/plano_v11.mov")
+    assert agora==.Some("v011") && nomes.len()==3
+    assert nomes[0]=="v009" && nomes[1]=="v011" && nomes[2]=="v012"
+    assert versoes_qc("/outro.mov").0 is .None
+ }
+}

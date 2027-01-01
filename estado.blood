@@ -1,0 +1,165 @@
+namespace motor
+priv struct Estado {
+    limites_qc:Vec<f32>=[],grao_qc:Vec<f32>=[],grao_qc_b:Vec<f32>=[],texto_qc:str="",
+    gesto_qc:GestoQc=GestoQc {},
+    checklist:Checklist=Checklist {},
+    notas:NotasCliente=NotasCliente {},ficha:FichaGeracao=FichaGeracao {},
+    estab:Estab=Estab {},contra:Contra=Contra {},
+    idioma_en:bool=false, qc_ativo:bool=true, proxy:bool=false, decodificador:str="auto",
+    em_quadros:bool=false,leve:bool=false,monitor:bool=false,volume:u64=100,
+    editar_numero:bool=false,digitos:str="",texto_monitor:str="",subtitulo:str="",
+    modo:u64, cortina:f64, quadro:u64, total:u64, fps:f64, ini:u64, fim:u64,
+    canal:u64, stops:f64, diag:u64, tocando:bool, mudo:bool,
+    hdr_tm:bool=true, ocio_video:bool=false, video_cor_pronta:bool=false,
+    cinema:bool, zoom:f64, marcha:i32, scopes:bool,
+    alertas:Vec<u64>, visor:ControleVisor,
+}
+priv fn novo()->Estado {
+    Estado {modo:0,cortina:0.5,quadro:0,total:0,fps:24.0,ini:0,fim:0,canal:0,stops:0.0,diag:0,tocando:false,mudo:false,cinema:false,zoom:1.0,marcha:0,scopes:false,alertas:[],visor:visor_novo()}
+}
+priv fn ler_alertas(valor:str)->Vec<u64> {
+    let lista:Vec<u64> = []
+    let anterior:u64 = 0
+    for item in valor.split(",") {
+        for i in 0..item.len() {
+            if item.byte(i) < '0' || item.byte(i) > '9' {return []}
+        }
+        let ordinal = std.num.parse_u64(item) ?? 0
+        if ordinal <= anterior {return []}
+        lista.push(ordinal-1)
+        anterior = ordinal
+    }
+    move lista
+}
+priv fn quadro_inicial_alertas(alertas:[u64],pedido:Option<u64>,total:u64)->Option<u64> {
+    if alertas.len == 0 || alertas[alertas.len-1] >= total {return .None}
+    if pedido is .Some(ordinal) {
+        if ordinal == 0 || ordinal > total {return .None}
+        return .Some(ordinal-1)
+    }
+    .Some(alertas[0])
+}
+priv fn limpar_revisao(mut s:Estado) {
+    s.alertas.clear()
+    s.modo = 0
+    s.cortina = 0.5
+}
+priv fn pular_alerta(mut s:Estado,avancar:bool) {
+    let n = s.alertas.len()
+    if n == 0 {return}
+    s.tocando = false
+    let atual = s.quadro
+    for i in 0..n {
+        let alvo = s.alertas[if avancar {i} else {n-1-i}]
+        if (avancar && alvo > atual) || (!avancar && alvo < atual) {
+            s.quadro = alvo
+            return
+        }
+    }
+    s.quadro = s.alertas[if avancar {0} else {n-1}]
+}
+priv fn tecla(mut s:Estado,k:u64) {
+    if k == 118 || k == 119 {pular_alerta(mut s,k == 119)}
+    if k >= 49 && k <= 57 {s.diag = if s.diag == k-48 {0} else {k-48}}
+    if k == 32 && s.total > 1 {
+        s.tocando = !s.tocando
+        if s.tocando {s.quadro=transporte_base(s.quadro,s.ini,s.fim)}
+    }
+    if k==113 {s.leve=!s.leve}
+    if k==114 {s.monitor=!s.monitor}
+    if k == 87 {s.scopes = !s.scopes}
+    if k == 77 {s.mudo = !s.mudo}
+    if k == 9 {s.cinema = !s.cinema}
+    if k == 27 {s.cinema = false; s.scopes = false; s.diag = 0}
+    if k == 70 {s.zoom = 1.0; s.visor.pan_x = 0.0; s.visor.pan_y = 0.0}
+    if k == 187 {s.stops += 0.5}
+    if k == 189 {s.stops -= 0.5}
+    if k == 48 {s.stops = 0.0; s.canal = 0; s.diag = 0}
+    if k == 221 && s.marcha < 2 {s.marcha += 1}
+    if k == 219 && s.marcha > -3 {s.marcha -= 1}
+    if k == 73 && s.total>0 {s.ini=if s.ini==s.quadro {0} else {s.quadro};if s.fim<s.ini {s.fim=s.total-1}}
+    if k == 79 && s.total>0 {s.fim=if s.fim==s.quadro {s.total-1} else {s.quadro};if s.ini>s.fim {s.ini=0}}
+    if k == 37 || k == 39 || k == 36 || k == 35 {
+        s.tocando = false
+        if k == 37 && s.total>0 {s.quadro=if s.quadro==0 {s.total-1} else {s.quadro-1}}
+        if k == 39 && s.total>0 {s.quadro=(s.quadro+1)%s.total}
+        if k == 36 {s.quadro = s.ini}
+        if k == 35 {s.quadro = s.fim}
+    }
+    let ch:u64 = match k {82 => 1,71 => 2,66 => 3,65 => 4,76 => 5,_ => 0}
+    if ch > 0 {s.canal = if s.canal == ch {0} else {ch}}
+}
+test "player loop e controle" {
+    let s = novo()
+    s.total = 3
+    s.fim = 2
+    tecla(mut s,32)
+    assert s.tocando
+    tecla(mut s,39)
+    assert s.quadro == 1 && !s.tocando
+    tecla(mut s,73)
+    tecla(mut s,35)
+    assert s.quadro == 2 && s.ini == 1
+    tecla(mut s,65)
+    assert s.canal == 4
+}
+
+test "alertas validam ordinais e convertem para índices" {
+    let alertas = ler_alertas("1,5,11")
+    assert alertas.len() == 3
+    assert alertas[0] == 0 && alertas[1] == 4 && alertas[2] == 10
+    assert ler_alertas("18446744073709551615")[0] == std.u64.MAX-1
+    let invalidos:Vec<str> = ["", "0", "-1", "+1", " 1", "1, 5", ",1", "1,", "1,,5", "1,1", "2,1", "1.5", "１", "18446744073709551616"]
+    for invalido in invalidos {assert ler_alertas(invalido).is_empty()}
+}
+
+test "alertas validam a faixa e respeitam o quadro explícito" {
+    let alertas = ler_alertas("2,5,11")
+    assert quadro_inicial_alertas(alertas,.None,11) is .Some(1)
+    assert quadro_inicial_alertas(alertas,.Some(1),11) is .Some(0)
+    assert quadro_inicial_alertas(alertas,.Some(8),11) is .Some(7)
+    assert quadro_inicial_alertas(alertas,.None,10) is .None
+    assert quadro_inicial_alertas(alertas,.Some(1),10) is .None
+    assert quadro_inicial_alertas(alertas,.Some(0),11) is .None
+    assert quadro_inicial_alertas(alertas,.Some(12),11) is .None
+}
+
+test "F7 e F8 circulam pelos alertas e pausam" {
+    let s = novo()
+    s.total = 14
+    s.alertas = ler_alertas("1,5,11")
+    s.tocando = true
+    tecla(mut s,119)
+    assert s.quadro == 4 && !s.tocando
+    tecla(mut s,119)
+    assert s.quadro == 10
+    tecla(mut s,119)
+    assert s.quadro == 0
+    tecla(mut s,118)
+    assert s.quadro == 10
+    s.quadro = 7
+    s.tocando = true
+    tecla(mut s,118)
+    assert s.quadro == 4 && !s.tocando
+    s.quadro = 7
+    tecla(mut s,119)
+    assert s.quadro == 10
+    s.alertas = ler_alertas("11")
+    s.tocando = true
+    tecla(mut s,119)
+    assert s.quadro == 10 && !s.tocando
+}
+
+test "trocar mídia limpa alertas e comparação" {
+    let s = novo()
+    s.alertas = ler_alertas("1,5,11")
+    s.modo = 3
+    s.cortina = 0.8
+    limpar_revisao(mut s)
+    assert s.alertas.is_empty() && s.modo == 0 && s.cortina == 0.5
+    s.tocando = true
+    tecla(mut s,119)
+    tecla(mut s,118)
+    assert s.quadro == 0 && s.tocando
+}
+

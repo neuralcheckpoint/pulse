@@ -1,0 +1,17 @@
+# Só fontes e documentação. Mídia de revisão fica fora do Git.
+*
+!/.gitignore
+!/*.blood
+!/*.py
+!/*.hlsl
+!/*.cpp
+!/compilar.ps1
+!/README.md
+!/docs/
+!/docs/guia.md
+!/docs/demo.ps1
+!/docs/images/
+!/docs/images/scopes.png
+!/docs/images/cortina.png
+!/docs/images/diferenca.png
+/qc_combinado.py

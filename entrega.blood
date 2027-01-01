@@ -1,0 +1,151 @@
+namespace motor
+
+priv struct EntregaFicha {
+    origem:str="",resolucao:Option<(u64,u64)>=.None,fps:Option<f64>=.None,codec:Option<str>=.None,
+    bits:Option<u64>=.None,primeiro_quadro:Option<i64>=.None,nome_com_versao:bool=false,
+}
+priv struct EntregaFatos {
+    resolucao:Option<(u64,u64)>=.None,fps:f64,codec:Option<str>=.None,
+    bits:Option<u64>=.None,primeiro_quadro:i64,tem_versao:bool,
+}
+@derive(std.Json)
+priv struct EntregaItem {item:str,ok:bool,detalhe:str}
+@derive(std.Json)
+priv struct EntregaVerificada {ficha:str,itens:Vec<EntregaItem>}
+
+priv fn entrega_ler(arquivo:str)->Option<EntregaFicha> needs {std.sys.Fs} {
+    if arquivo.is_empty() {return .None}
+    let pasta=feedback_raiz(arquivo)
+    while !pasta.is_empty() {
+        let path=std.path.join_in(.Windows,pasta,"rolo_entrega.json")
+        if feedback_ler(path,1048576) is .Some(texto) {
+            let doc=std.json.Value.parse(texto) ?? return .None
+            let r=json_campo(doc,"resolucao")
+            let resolucao:Option<(u64,u64)>=.None
+            if mcp_u64(r.at(0) ?? .Null) is .Some(w) && mcp_u64(r.at(1) ?? .Null) is .Some(h) {
+                resolucao=.Some((w,h))
+            }
+            return .Some(EntregaFicha {
+                origem:path.clone(),resolucao,fps:mcp_f64(json_campo(doc,"fps")),
+                codec:json_campo(doc,"codec").as_str(),bits:mcp_u64(json_campo(doc,"bits")),
+                primeiro_quadro:json_campo(doc,"primeiro_quadro").as_i64(),nome_com_versao:mcp_flag(doc,"nome_com_versao"),
+            })
+        }
+        let pai=feedback_raiz(pasta)
+        if pai==pasta {break}
+        pasta=pai
+    }
+    .None
+}
+
+priv fn entrega_fps(x:f64)->str {
+    let n=std.f64.round(std.f64.abs(x)*1000.0).to_u64()
+    let sinal=if x<0.0 {"-"} else {""}
+    "$sinal${n/1000}.${(n/100)%10}${(n/10)%10}${n%10}"
+}
+priv fn entrega_conferir(ficha:EntregaFicha,f:EntregaFatos)->EntregaVerificada {
+    let itens:Vec<EntregaItem>=[]
+    if ficha.resolucao is .Some((pw,ph)) && f.resolucao is .Some((w,h)) {
+        itens.push(EntregaItem {item:"resolução",ok:pw==w && ph==h,detalhe:"pede ${pw}x$ph, tem ${w}x$h"})
+    }
+    if ficha.fps is .Some(pede) {
+        itens.push(EntregaItem {item:"fps",ok:std.f64.abs(pede-f.fps)<0.01,detalhe:"pede $pede, tem ${entrega_fps(f.fps)}"})
+    }
+    if ficha.codec is .Some(pede) {
+        let tem=f.codec ?? "EXR"
+        itens.push(EntregaItem {item:"codec",ok:std.text.eq_ignore_ascii_case(tem,pede),detalhe:"pede $pede, tem $tem"})
+    }
+    if ficha.bits is .Some(pede) && f.bits is .Some(tem) {
+        itens.push(EntregaItem {item:"bits",ok:tem>=pede,detalhe:"pede $pede, tem $tem"})
+    }
+    if ficha.primeiro_quadro is .Some(pede) {
+        let tem=f.primeiro_quadro
+        itens.push(EntregaItem {item:"primeiro quadro",ok:pede==tem,detalhe:"pede $pede, tem $tem"})
+    }
+    if ficha.nome_com_versao {
+        itens.push(EntregaItem {item:"versão no nome",ok:f.tem_versao,
+            detalhe:if f.tem_versao {"tem _vNNN no nome"} else {"o nome precisa de _vNNN"}})
+    }
+    EntregaVerificada {ficha:ficha.origem.clone(),itens:move itens}
+}
+priv fn entrega_arquivo(arquivo:str,seq:Vec<str>,info:VideoInfo,fps:f64,codec:str,bits:u64)
+    ->Option<EntregaVerificada> needs {std.sys.Fs} {
+    let .Some(ficha)=entrega_ler(arquivo) else {return .None}
+    let primeiro=if seq.is_empty() {arquivo.clone()} else {seq[0].clone()}
+    let exr=video_is_exr(primeiro)
+    let resolucao:Option<(u64,u64)>=if info.w>0 && info.h>0 {.Some((info.w.to_u64(),info.h.to_u64()))} else {.None}
+    let f=EntregaFatos {
+        resolucao,fps,codec:if exr {.None} else {.Some(codec.clone())},
+        bits:if exr {.None} else {.Some(bits)},primeiro_quadro:fonte_numero(seq,0).to_i64(),
+        tem_versao:!versao_nome(foto_nome(primeiro),true).is_empty(),
+    }
+    .Some(entrega_conferir(ficha,f))
+}
+priv fn entrega_checklist(entrega:Option<EntregaVerificada>)->Vec<ChecklistEntrega> {
+    let linhas:Vec<ChecklistEntrega>=[]
+    if entrega is .Some(e) {
+        for i in e.itens {linhas.push(ChecklistEntrega {id:i.item.clone(),ok:i.ok,detalhe:i.detalhe.clone()})}
+    }
+    move linhas
+}
+
+test "Ficha de entrega: ancestral mais próximo, seis checks, checklist e QC MCP" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.make_dir_all("/projeto/shot/render")?
+        let ausente=entrega_ler("/projeto/shot/render/plano.mov")
+        assert ausente is .None
+        let caminho="/projeto/rolo_entrega.json"
+        let ficha="{\"resolucao\":[3840,2160],\"fps\":24,\"codec\":\"ProRes\",\"bits\":10,\"primeiro_quadro\":1001,\"nome_com_versao\":true}"
+        std.sys.Fs.write_atomic(caminho,ficha)?
+        let video=video_metadata("[STREAM]\nwidth=1920\nheight=1080\ncodec_name=prores\npix_fmt=yuv422p12le\nr_frame_rate=24/1\navg_frame_rate=24/1\nnb_frames=12\n[/STREAM]",false)
+        assert video.codec=="prores" && video.bits==12
+        let arquivo="/projeto/shot/render/plano_v005.mov"
+        let e=entrega_arquivo(arquivo,[],video.info,video.info.fps,video.codec,video.bits)
+        let .Some(valor)=e else {assert false;return}
+        assert foto_nome(valor.ficha)=="rolo_entrega.json"
+        assert valor.itens.len()==6
+        assert valor.itens[0].item=="resolução" && !valor.itens[0].ok && valor.itens[0].detalhe=="pede 3840x2160, tem 1920x1080"
+        assert valor.itens[1].item=="fps" && valor.itens[1].ok && valor.itens[1].detalhe.ends_with("tem 24.000")
+        assert valor.itens[2].item=="codec" && valor.itens[2].ok
+        assert valor.itens[3].item=="bits" && valor.itens[3].ok && valor.itens[3].detalhe=="pede 10, tem 12"
+        assert valor.itens[4].item=="primeiro quadro" && !valor.itens[4].ok
+        assert valor.itens[5].item=="versão no nome" && valor.itens[5].ok
+        let s=novo()
+        s.total=12
+        s.fim=11
+        s.checklist.qc.entrega=entrega_checklist(e)
+        medidas_lista(mut s,revisao_nova(),[])
+        assert s.checklist.qc.entrega.len()==6
+        let fonte=ChecklistFonte {arquivo:arquivo.clone(),seq:[],info:video.info}
+        let linhas=checklist_linhas(s,fonte,12,0)
+        assert linhas[4].id=="entrega:resolução" && linhas[4].estado=="problema"
+        let serial=curvas_qc(Curvas {},[],"{\"medidos\":12}",e,.Some("v005"),["v004","v005"])
+        let qc=json_campo(std.json.Value.parse(serial)?,"qc")
+        assert json_texto(qc,"versao")=="v005" && json_campo(qc,"versoes").at(0)?.as_str()==.Some("v004")
+        let do_mcp=json_campo(qc,"entrega")
+        assert json_texto(do_mcp,"ficha")==valor.ficha
+        assert json_texto(json_campo(do_mcp,"itens").at(3)?,"item")=="bits"
+        assert mcp_flag(json_campo(do_mcp,"itens").at(3)?,"ok")
+        std.sys.Fs.write_atomic("/projeto/shot/rolo_entrega.json","{\"primeiro_quadro\":1}")?
+        let .Some(proxima)=entrega_ler(arquivo) else {assert false;return}
+        assert proxima.primeiro_quadro==.Some(1) && proxima.fps is .None
+        std.sys.Fs.write_atomic("/projeto/shot/rolo_entrega.json","{inválido")?
+        assert entrega_ler(arquivo) is .None
+    }
+}
+
+test "Ficha de entrega: EXR usa display, primeiro número da sequência e ignora bits desconhecidos" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.make_dir_all("/projeto/render_v008")?
+        std.sys.Fs.write_atomic("/projeto/rolo_entrega.json","{\"resolucao\":[1920,1080],\"fps\":23.976,\"codec\":\"exr\",\"bits\":32,\"primeiro_quadro\":1003,\"nome_com_versao\":true}")?
+        let inf=exr_video(ExrInfo {w:1920,h:1080})
+        let a="/projeto/render_v008/plano.1007.exr"
+        let seq:Vec<str>=["/projeto/render_v008/plano.1003.exr",a.clone()]
+        let .Some(e)=entrega_arquivo(a,seq,inf,24.0,"",0) else {assert false;return}
+        assert e.itens.len()==5 && e.itens[0].ok && !e.itens[1].ok && e.itens[2].ok && e.itens[3].ok && !e.itens[4].ok
+        assert e.itens[3].item=="primeiro quadro" && e.itens[3].detalhe=="pede 1003, tem 1003"
+        assert e.itens[4].item=="versão no nome"
+        assert video_bits("rgba64le")==16 && video_bits("rgb24")==8 && video_bits("yuv420p")==8
+        assert video_bits("rgba")==8 && video_bits("bgra")==8 && video_bits("rgb0")==8
+    }
+}

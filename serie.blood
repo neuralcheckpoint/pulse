@@ -1,0 +1,88 @@
+namespace motor
+
+priv fn digito_serie(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}
+
+// Keep the exact prefix and suffix, including any EXR layer suffix or version prefix.
+priv fn partes_serie(nome: str) -> Option<(u64, u64, u64)> {
+    if nome.len() <= 4 { return .None }
+    let extensao = nome.len() - 4
+    if nome.byte(extensao) != '.' || !std.text.eq_ignore_ascii_case(nome[extensao..nome.len()], ".exr") { return .None }
+    let fim = extensao
+    while fim > 0 && !digito_serie(nome.byte(fim - 1)) {
+        fim -= 1
+    }
+    if fim == 0 || nome.byte(fim) != '.' { return .None }
+    let inicio = fim
+    while inicio > 0 && digito_serie(nome.byte(inicio - 1)) {
+        inicio -= 1
+    }
+    if inicio > 0 {
+        let anterior = nome.byte(inicio - 1)
+        if anterior == 'v' || anterior == 'V' { return .None }
+    }
+    try { .Some((inicio, std.num.parse_u64(nome[inicio..fim])?, fim)) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None
+    }
+}
+
+pub fn numero_serie(path: str) -> u64 {
+    let nome = std.path.file_name_view_in(.Windows, path) ?? ""
+    let .Some((_, numero, _)) = partes_serie(nome) else { return 1 }
+    numero
+}
+
+priv fn arquivo_serie(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn serie(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let nome = std.path.file_name_view_in(.Windows, path) ?? ""
+    let .Some((inicio, _, fim)) = partes_serie(nome) else { return [] }
+    if !arquivo_serie(path) { return [] }
+    let prefixo = nome[0..inicio]
+    let sufixo = nome[fim..nome.len()]
+    let pai = try { std.path.parent_in(.Windows, path)? } catch { std.NotFound {} => "." }
+    let pasta = if pai.is_empty() { "." } else { pai }
+    let entradas = try { std.sys.Fs.list(pasta)? } catch { std.sys.IoError { .. } => [] }
+    let quadros: Vec<(u64, str)> = []
+    for entrada in entradas {
+        let candidato = entrada.name
+        let .Some((a, numero, b)) = partes_serie(candidato) else { continue }
+        if candidato[0..a] != prefixo || candidato[b..candidato.len()] != sufixo { continue }
+        let caminho = std.path.join_in(.Windows, pasta, candidato)
+        if entrada.kind is .File || (entrada.kind is .Symlink && arquivo_serie(caminho)) {
+            quadros.push((numero, move caminho))
+        }
+    }
+    if quadros.len() < 2 { return [] }
+    quadros.sort_by { a, b =>
+        if a.0 == b.0 { std.text.cmp(a.1, b.1) } else { a.0.cmp(b.0) }
+    }
+    let caminhos = Vec.with_capacity<str>(quadros.len())
+    for quadro in quadros {
+        caminhos.push(quadro.1.clone())
+    }
+    caminhos
+}
+
+// O demuxer image2 só representa uma sequência contínua de padding fixo.
+priv fn padrao_exr(lista:Vec<str>)->str {
+    if lista.len()<2 || lista[0].contains("%") {return ""}
+    let .Some((a,n,b)) = partes_serie(lista[0]) else {return ""}
+    if n > 2147483647 || b-a > 9 {return ""}
+    for k in 1..lista.len() {
+        let .Some((x,v,y)) = partes_serie(lista[k]) else {return ""}
+        if x != a || y != b || v != n+k || v > 2147483647 {return ""}
+    }
+    let largura = b-a
+    "${lista[0][0..a]}%0${largura}d${lista[0][b..lista[0].len()]}"
+}
+test "image2 respeita lacunas" {
+    assert padrao_exr(["a.1001.exr","a.1002.exr"]) == "a.%04d.exr"
+    assert padrao_exr(["a.1001.exr","a.1003.exr"]) == ""
+}

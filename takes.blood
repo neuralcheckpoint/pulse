@@ -1,0 +1,429 @@
+namespace motor
+
+priv const TAKES_MAX:u64 = 8
+
+priv struct Take {
+ caminho:str = "", info:VideoInfo, favorito:bool = false,
+ pixels:Vec<u8> = [], stream:u64 = 0, quadro:u64 = std.u64.MAX, falha:u64 = std.u64.MAX,
+ cor_pronta:bool=false,
+}
+
+priv struct Takes {
+ celulas:Vec<Take> = [], aberta:bool = false, escolhido:u64 = 0, aviso:str = "",
+}
+
+priv fn take_nome(path:str)->str {std.path.file_name_view_in(.Windows,path) ?? path}
+
+priv fn take_pasta(path:str)->str {
+ let pai = try {std.path.parent_in(.Windows,path)?} catch {std.NotFound {} => "."}
+ if pai.is_empty() {"."} else {pai}
+}
+
+priv fn take_favoritos_arquivo(path:str)->str {std.path.join_in(.Windows,take_pasta(path),"_FAVORITOS.txt")}
+
+priv fn take_favoritos_ler(path:str)->Option<str> needs {std.sys.Fs} {
+ try {
+    if !std.sys.Fs.exists(path)? {return .Some("")}
+    let bytes = std.sys.Fs.read(path)?
+    .Some(std.text.from_utf8_slice(bytes.view_of())?)
+ } catch {
+    std.sys.IoError {..} => .None,
+    std.Malformed {..} => .None,
+ }
+}
+
+priv fn take_favorito_esta(texto:str,nome:str)->bool {
+ for linha in texto.split("\n") {
+    if linha.trim() == nome {return true}
+ }
+ false
+}
+
+priv fn take_favorito_texto(texto:str,nome:str,liga:bool)->str {
+ let novo = ""
+ for linha in texto.split("\n") {
+    if linha.trim() != nome && !linha.is_empty() {novo = "$novo$linha\n"}
+ }
+ if liga {novo = "$novo$nome\n"}
+ novo
+}
+
+priv fn takes_abrir(caminhos:Vec<str>)->Result<Takes,str> needs {VideoWin,std.sys.Fs} {
+ if caminhos.len() < 2 || caminhos.len() > TAKES_MAX {return .Err("A grade exige 2 a 8 vídeos.")}
+ let grade = Takes {aberta:true}
+ for path in caminhos {
+    let info = sondar(path)
+    if !arquivo_serie(path) || info.imagem || info.w <= 0 || info.h <= 0 ||
+       info.w > 32768 || info.h > 32768 || info.total == 0 || !std.f64.is_finite(info.fps) || info.fps <= 0.0 {
+       let nome = take_nome(path)
+       return .Err("Não foi possível abrir o vídeo $nome.")
+    }
+    let texto = take_favoritos_ler(take_favoritos_arquivo(path)) ?? ""
+    grade.celulas.push(Take {caminho:path.clone(),info:info,favorito:take_favorito_esta(texto,take_nome(path))})
+ }
+ .Ok(move grade)
+}
+
+priv fn takes_visivel(grade:Takes)->bool {grade.aberta && grade.celulas.len() >= 2}
+
+priv fn takes_fechar_leitores(mut grade:Takes) needs {VideoWin} {
+ for k in 1..grade.celulas.len() {
+    fechar_video(grade.celulas[k].stream)
+    grade.celulas[k].stream = 0
+    grade.celulas[k].pixels = []
+    grade.celulas[k].quadro = std.u64.MAX
+    grade.celulas[k].falha = std.u64.MAX
+ }
+}
+
+priv fn takes_alternar(mut grade:Takes) needs {VideoWin} {
+ if grade.celulas.len() < 2 {return}
+ grade.aberta = !grade.aberta
+ if !grade.aberta {takes_fechar_leitores(mut grade)}
+}
+
+priv fn takes_favoritar(mut grade:Takes) needs {std.sys.Fs} {
+ if !takes_visivel(grade) {return}
+ let escolhido = grade.escolhido
+ let caminho = grade.celulas[escolhido].caminho
+ let destino = take_favoritos_arquivo(caminho)
+ let nome = take_nome(caminho)
+ let .Some(antes) = take_favoritos_ler(destino) else {
+    grade.aviso = "Não foi possível ler _FAVORITOS.txt."
+    return
+ }
+ let liga = !take_favorito_esta(antes,nome)
+ let ok = try {std.sys.Fs.write_atomic(destino,take_favorito_texto(antes,nome,liga))?; true}
+          catch {std.sys.IoError {..} => false}
+ if ok {
+    for k in 0..grade.celulas.len() {
+       if take_favoritos_arquivo(grade.celulas[k].caminho) == destino && take_nome(grade.celulas[k].caminho) == nome {
+          grade.celulas[k].favorito = liga
+       }
+    }
+    grade.aviso = if liga {"$nome entrou nos favoritos."} else {"$nome saiu dos favoritos."}
+ } else {grade.aviso = "Não foi possível gravar _FAVORITOS.txt."}
+}
+
+// A nonempty result makes the viewer reopen its clock source.
+priv fn takes_retirar(mut grade:Takes,k:u64)->str needs {VideoWin} {
+ if !takes_visivel(grade) || k>=grade.celulas.len() {return ""}
+ if k == 0 {
+    fechar_video(grade.celulas[1].stream)
+    grade.celulas[1].stream = 0
+    grade.celulas[1].pixels = []
+ } else {fechar_video(grade.celulas[k].stream)}
+ let _ = try {grade.celulas.remove(k)?} catch {std.NotFound {..} => {return ""}}
+ grade.escolhido = std.num.min(k,grade.celulas.len()-1)
+ grade.aberta = grade.celulas.len() > 1
+ if k == 0 {grade.celulas[0].caminho.clone()} else {""}
+}
+
+@derive(Copy)
+priv enum TakeAcao {Ignorar,Consumida,Descartar}
+
+priv fn takes_tecla(mut grade:Takes,k:u64,pura:bool,pressao:bool)->TakeAcao needs {VideoWin,std.sys.Fs} {
+ if !pura {return .Ignorar}
+ if k == 84 && grade.celulas.len() >= 2 {
+    if pressao {takes_alternar(mut grade)}
+    return .Consumida
+ }
+ if !takes_visivel(grade) || (k != 83 && k != 88) {return .Ignorar}
+ if pressao {
+    if k == 83 {takes_favoritar(mut grade)}
+    else {return .Descartar}
+ }
+ .Consumida
+}
+
+priv fn take_indice(atual:u64,total:u64)->u64 {
+ if total == 0 {0} else {std.num.min(atual,total-1)}
+}
+
+priv fn take_atualizar(mut celula:Take,atual:u64,s:Estado,cor:ExrCor) needs {VideoWin} {
+ let info = celula.info
+ let alvo = take_indice(atual,info.total)
+ if celula.quadro == alvo || celula.falha == alvo {return}
+ if celula.stream == 0 || celula.quadro == std.u64.MAX || celula.quadro+1 != alvo {
+    fechar_video(celula.stream)
+    celula.cor_pronta = video_cor_ativa(info,s,cor)
+    celula.stream = iniciar_video_vista(celula.caminho,alvo,info.fps,info,s,cor)
+ }
+ if celula.pixels.is_empty() {celula.pixels.resize_u8(info.w.to_u64()*info.h.to_u64()*4,0)}
+ if ler_video(celula.stream,mut celula.pixels) {
+    celula.quadro = alvo
+    celula.falha = std.u64.MAX
+ } else {
+    fechar_video(celula.stream)
+    celula.stream = 0
+    celula.quadro = std.u64.MAX
+    celula.falha = alvo
+ }
+}
+
+priv fn takes_recarregar_cor(mut grade:Takes,s:Estado,cor:ExrCor) {
+ for k in 1..grade.celulas.len() {
+    if grade.celulas[k].cor_pronta || video_cor_ativa(grade.celulas[k].info,s,cor) {
+       grade.celulas[k].quadro=std.u64.MAX
+       grade.celulas[k].falha=std.u64.MAX
+    }
+ }
+}
+
+priv fn takes_atualizar(mut grade:Takes,atual:u64,s:Estado,cor:ExrCor) needs {VideoWin} {
+ if !takes_visivel(grade) {return}
+ for k in 1..grade.celulas.len() {take_atualizar(mut grade.celulas[k],atual,s,cor)}
+}
+
+@derive(Copy)
+priv struct TakeRect {x:i32,y:i32,w:i32,h:i32}
+
+priv fn take_retangulo(n:u64,k:u64,w:i32,y:i32,h:i32)->TakeRect {
+ let col = if n <= 4 {2} else {3}
+ let lin = (n.to_i32()+col-1)/col
+ let coluna = k.to_i32()%col
+ let linha = k.to_i32()/col
+ let x0 = w*coluna/col+4
+ let x1 = w*(coluna+1)/col-4
+ // The status line gets the same space throughout playback.
+ let altura = std.num.max(0,h-20)
+ let y0 = y+altura*linha/lin+4
+ let y1 = y+altura*(linha+1)/lin-4
+ TakeRect {x:x0,y:y0,w:x1-x0,h:y1-y0}
+}
+
+priv fn takes_alvo(n:u64,x:i32,p:i32,w:i32,y:i32,h:i32)->Option<u64> {
+ for k in 0..n {
+    let r = take_retangulo(n,k,w,y,h)
+    if x >= r.x && x < r.x+r.w && p >= r.y && p < r.y+r.h {return .Some(k)}
+ }
+ .None
+}
+
+priv fn takes_selecionar(mut grade:Takes,x:i32,p:i32,w:i32,y:i32,h:i32)->bool {
+ if !takes_visivel(grade) || p < y || p >= y+h {return false}
+ if takes_alvo(grade.celulas.len(),x,p,w,y,h) is .Some(k) {grade.escolhido = k}
+ true
+}
+
+priv fn take_desenhar(dc:u64,s:Estado,r:TakeRect,pix:[u8],iw:i32,ih:i32,pronta:bool)->bool needs {Win} {
+ if iw <= 0 || ih <= 0 || pix.len == 0 || r.w <= 4 || r.h <= 24 {return false}
+ let escala = std.num.min((r.w-4).to_f64()/iw.to_f64(),(r.h-24).to_f64()/ih.to_f64())
+ let w = std.num.max(1,(iw.to_f64()*escala).to_i32())
+ let h = std.num.max(1,(ih.to_f64()*escala).to_i32())
+ let x = r.x+(r.w-w)/2
+ let y = r.y+22+(r.h-24-h)/2
+ if (pronta || (s.canal == 0 && s.stops == 0.0)) && s.diag == 0 {return imagem(dc,pix,x,y,w,h,iw,ih)}
+ let cor:Vec<u8> = []
+ cor.push_bytes(pix)
+ colorir_quadro(mut cor,iw,ih,if pronta {0} else {s.canal},if pronta {0.0} else {s.stops},s.diag)
+ imagem(dc,cor,x,y,w,h,iw,ih)
+}
+
+priv fn takes_pintar(dc:u64,s:Estado,grade:Takes,a:[u8],iw:i32,ih:i32,w:i32,y:i32,h:i32)->bool needs {Win,BarraWin} {
+ if w <= 0 || h <= 0 {return false}
+ let apresentou = false
+ let _ = BarraWin.fundo(dc,1)
+ for k in 0..grade.celulas.len() {
+    let celula = grade.celulas[k]
+    let r = take_retangulo(grade.celulas.len(),k,w,y,h)
+    if r.w <= 4 || r.h <= 24 {continue}
+    let selecionado = k == grade.escolhido
+    let cor:u32 = if selecionado {BARRA_AGULHA} else {BARRA_FRACO}
+    barra_ret(dc,if selecionado {cor} else {BARRA_LINHA},r.x,r.y,r.w,r.h)
+    barra_ret(dc,BARRA_MOLDURA,r.x+1,r.y+1,r.w-2,r.h-2)
+    let nome = take_nome(celula.caminho)
+    let repetido = for outro in 0..grade.celulas.len() {
+       if outro != k && take_nome(grade.celulas[outro].caminho) == nome {break true}
+    } else {false}
+    let legenda = if repetido {"${take_nome(take_pasta(celula.caminho))}/$nome"} else {nome.clone()}
+    let texto = if celula.favorito {"★ $legenda"} else {legenda}
+    barra_texto(dc,barra_nome(dc,texto,r.w-12),cor,r.x+6,r.y+1,r.w-12,20,0)
+    let pintou = if k == 0 {take_desenhar(dc,s,r,a,iw,ih,s.video_cor_pronta)}
+       else if celula.quadro != std.u64.MAX {take_desenhar(dc,s,r,celula.pixels,celula.info.w,celula.info.h,celula.cor_pronta)}
+       else {
+          let estado = if celula.falha == std.u64.MAX {"Lendo…"} else {"Quadro indisponível"}
+          barra_texto(dc,estado,cor,r.x+5,r.y+22,r.w-10,r.h-24,1)
+          false
+       }
+    apresentou = apresentou || pintou
+ }
+ if !grade.aviso.is_empty() {barra_texto(dc,grade.aviso,BARRA_TEXTO,8,y+h-20,w-16,20,0x8000)}
+ apresentou
+}
+
+test "Grade acompanha o ordinal de A e segura o último quadro dos vídeos curtos" {
+ assert take_indice(3,10) == 3
+ assert take_indice(9,4) == 3
+ assert take_indice(0,1) == 0
+}
+
+test "Grade de dois a oito seleciona a célula pintada e ignora as vagas e margens" {
+ for n in 2..9 {
+    for k in 0..n {
+       let r = take_retangulo(n,k,960,34,600)
+       assert takes_alvo(n,r.x+r.w/2,r.y+r.h/2,960,34,600) == .Some(k)
+    }
+    assert takes_alvo(n,0,34,960,34,600) is .None
+ }
+ let vaga = take_retangulo(8,8,960,34,600)
+ assert takes_alvo(8,vaga.x+12,vaga.y+12,960,34,600) is .None
+}
+
+test "Favoritos mantêm outros nomes e aceitam linhas do Rolo no Windows" {
+ let antes = "A.mp4\r\n  outro.mp4 \r\n"
+ assert take_favorito_esta(antes,"A.mp4")
+ let saiu = take_favorito_texto(antes,"A.mp4",false)
+ assert !take_favorito_esta(saiu,"A.mp4")
+ assert take_favorito_esta(saiu,"outro.mp4")
+ assert take_favorito_texto(saiu,"A.mp4",true) == "  outro.mp4 \r\nA.mp4\n"
+}
+
+test "X promove o relógio, não repete ao segurar, e T preserva a seleção" {
+ provide {std.sys.Host, VideoWin} {
+    let a = Take {caminho:"A.mp4",info:video_empty()}
+    let b = Take {caminho:"B.mp4",info:video_empty()}
+    let c = Take {caminho:"C.mp4",info:video_empty()}
+    let grade = Takes {celulas:[move a,move b,move c],aberta:true}
+    assert takes_tecla(mut grade,88,true,false) is .Consumida
+    assert grade.celulas.len() == 3
+    assert takes_tecla(mut grade,88,false,true) is .Ignorar
+    assert takes_tecla(mut grade,88,true,true) is .Descartar
+    assert grade.celulas.len() == 3
+    assert takes_retirar(mut grade,0) == "B.mp4"
+    assert grade.celulas.len() == 2
+    grade.escolhido = 1
+    assert takes_tecla(mut grade,84,true,true) is .Consumida
+    assert !takes_visivel(grade)
+    assert takes_tecla(mut grade,88,true,true) is .Ignorar
+    assert takes_tecla(mut grade,84,true,true) is .Consumida
+    assert takes_visivel(grade)
+    assert grade.escolhido == 1
+    assert takes_tecla(mut grade,88,true,true) is .Descartar
+    assert takes_retirar(mut grade,1).is_empty()
+    assert grade.celulas.len() == 1
+    assert !takes_visivel(grade)
+    assert grade.celulas[0].caminho == "B.mp4"
+ }
+}
+
+priv extern service TakeWin {
+ fn tipo_disco(@ptr caminho:[u16])->u32 = "GetDriveTypeW"
+ fn mover_sem_trocar(@ptr origem:[u16],@ptr destino:[u16],flags:u32)->i32 = "MoveFileExW"
+ fn ultimo_erro()->u32 = "GetLastError"
+}
+
+priv struct DescarteTake {origem:str,raiz:str,descarte:str,pasta:str,quando:str}
+
+priv fn take_atributos(path:str)->u32 needs {VideoWin} {
+ VideoWin.file_attributes(std.sys.utf8_to_utf16_nul(path))
+}
+
+priv fn take_pasta_normal(a:u32)->bool {a!=std.u32.MAX && (a&0x410)==0x10}
+priv fn take_arquivo_normal(a:u32)->bool {a!=std.u32.MAX && (a&0x410)==0}
+
+priv fn take_chave(path:str)->str needs {Win} {
+ std.text.ascii_lower_str(caminho_inteiro(path).replace("/","\\"))
+}
+
+priv fn take_local(path:str)->bool needs {TakeWin,VideoWin} {
+ if path.len()<4 || path.byte(1)!=':' || path.byte(2)!=92 ||
+    path[2..path.len()].contains(":") {return false}
+ let unidade=path[0..3]
+ let tipo=TakeWin.tipo_disco(std.sys.utf8_to_utf16_nul(unidade))
+ if !(tipo==2 || tipo==3 || tipo==6) {return false}
+ let pai=take_pasta(path)
+ while pai.len()>3 {
+    if !take_pasta_normal(take_atributos(pai)) {return false}
+    let anterior=take_pasta(pai)
+    if anterior==pai || anterior.len()<3 {return false}
+    pai=anterior
+ }
+ true
+}
+
+priv fn take_preparar_descarte(grade:Takes,indice:u64,arquivo:str,fonte_b:str)->Result<DescarteTake,str>
+    needs {Win,VideoWin,TakeWin,LinhagemWin} {
+ if !takes_visivel(grade) || indice>=grade.celulas.len() {return .Err("Sem take selecionado na grade aberta.")}
+ let caminho=caminho_inteiro(grade.celulas[indice].caminho).replace("/","\\")
+ let chave=take_chave(caminho)
+ if caminho.is_empty() || !take_local(caminho) || !take_arquivo_normal(take_atributos(caminho)) ||
+    grade.celulas[indice].info.imagem || video_is_exr(caminho) {
+    return .Err("Escolha um take de vídeo regular em disco local.")
+ }
+ if (indice==0)!=(take_chave(arquivo)==chave) || (!fonte_b.is_empty() && take_chave(fonte_b)==chave) {
+    return .Err("O take também é usado como outra fonte. Feche a comparação antes do descarte.")
+ }
+ for i in 0..grade.celulas.len() {
+    if i!=indice && take_chave(grade.celulas[i].caminho)==chave {
+       return .Err("O take ocupa mais de uma célula da grade.")
+    }
+ }
+ for parte in chave.split("\\") {
+    if parte=="90_descarte" {return .Err("O take já está em 90_DESCARTE.")}
+ }
+ let raiz=take_pasta(caminho)
+ while raiz.len()>3 {
+    let destino=std.path.join_in(.Windows,raiz,"90_DESCARTE")
+    let a=take_atributos(destino)
+    if a!=std.u32.MAX {
+       if !take_pasta_normal(a) {return .Err("90_DESCARTE não é uma pasta regular do shot.")}
+       let quando=linhagem_data()
+       let pasta=std.path.join_in(.Windows,destino,quando[0..10].clone())
+       return .Ok(DescarteTake {origem:caminho.clone(),raiz:raiz.clone(),descarte:move destino,pasta:move pasta,quando:move quando})
+    }
+    let anterior=take_pasta(raiz)
+    if anterior==raiz {break}
+    raiz=anterior
+ }
+ .Err("Nenhuma pasta 90_DESCARTE acima do take. Nada movido.")
+}
+
+priv fn take_nome_descarte(nome:str,tentativa:u64)->str {
+ if tentativa==1 {return nome.clone()}
+ let ultimo=nome.len()
+ while ultimo>0 && nome.byte(ultimo-1)!='.' {ultimo-=1}
+ if ultimo>1 {"${nome[0..ultimo-1]}_$tentativa.${nome[ultimo..nome.len()]}"}
+ else {"${nome}_$tentativa"}
+}
+
+priv fn take_mover_descarte(d:DescarteTake,prazo:u64)->Result<str,str> needs {Win,VideoWin,TakeWin,PacoteWin,std.sys.Fs} {
+ if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+ if !take_local(d.origem) || !take_pasta_normal(take_atributos(d.descarte)) ||
+    !take_arquivo_normal(take_atributos(d.origem)) {return .Err("A origem ou 90_DESCARTE mudou. Nada movido.")}
+ let a=take_atributos(d.pasta)
+ if a==std.u32.MAX {let _=PacoteWin.criar(std.sys.utf8_to_utf16_nul(d.pasta),0)}
+ if !take_pasta_normal(take_atributos(d.pasta)) {return .Err("A pasta do dia em 90_DESCARTE é inválida. Nada movido.")}
+ let origem=std.sys.utf8_to_utf16_nul(d.origem)
+ let nome=take_nome(d.origem)
+ for tentativa in 1..1001 {
+    let alvo=std.path.join_in(.Windows,d.pasta,take_nome_descarte(nome,tentativa))
+    if take_atributos(alvo)!=std.u32.MAX {continue}
+    let destino=std.sys.utf8_to_utf16_nul(alvo)
+    for repetir in 0..7 {
+       if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
+       if !take_pasta_normal(take_atributos(d.pasta)) || !take_pasta_normal(take_atributos(d.descarte)) ||
+          !take_arquivo_normal(take_atributos(d.origem)) {return .Err("A origem ou a pasta de descarte mudou. Nada movido.")}
+       // No replacement and no fallback copy, even if another writer wins the name.
+       if TakeWin.mover_sem_trocar(origem,destino,0)!=0 {
+          let log=std.path.join_in(.Windows,d.raiz,"_log")
+          let aviso=""
+          if take_pasta_normal(take_atributos(log)) {
+             let movimentos=std.path.join_in(.Windows,log,"movimentos.jsonl")
+             let estado=take_atributos(movimentos)
+             let linha="{\"tipo\":\"arquivo\",\"origem\":${mcp_citar(d.origem)},\"destino\":${mcp_citar(alvo)},\"metodo\":\"rename\",\"por\":\"pulse\",\"quando\":${mcp_citar(d.quando)}}"
+             if (estado!=std.u32.MAX && !take_arquivo_normal(estado)) || !linhagem_anexar(movimentos,linha) {
+                aviso=" (falha no log de movimentos)"
+             }
+          }
+          return .Ok("$nome foi para $alvo$aviso")
+       }
+       let erro=TakeWin.ultimo_erro()
+       if erro==80 || erro==183 {break}
+       if repetir==6 || (erro!=32 && erro!=33) {return .Err("Não moveu $nome (Windows $erro).")}
+       VideoWin.pausar(100)
+    }
+ }
+ .Err("Nenhum nome livre para o take em 90_DESCARTE. Nada movido.")
+}
+

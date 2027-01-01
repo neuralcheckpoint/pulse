@@ -1,0 +1,106 @@
+namespace motor
+
+priv struct GraoExr {
+    pipe:u64=0, entrada:u64=0, inicio:u64=0, lidos:u64=0, bytes:Vec<u8>=[],
+    em_voo:str="", pronto:str="",
+}
+
+priv fn grao_exr_fechar(mut g:GraoExr) needs {VideoWin} {
+    if g.entrada!=0 {let _=VideoWin.close(g.entrada)}
+    fechar_video(g.pipe)
+    g=GraoExr {}
+}
+
+priv fn grao_exr_invalidar(mut g:GraoExr) {
+    g.pronto=""
+    g.em_voo=""
+}
+
+priv fn grao_exr_abrir(mut g:GraoExr)->bool needs {VideoWin} {
+    if g.pipe!=0 {return true}
+    let args=analise_exr_comando("grao-worker")
+    if args.is_empty() {return false}
+    let entrada=VideoHandleOut {}
+    let envio=VideoHandleOut {}
+    if VideoWin.pipe(mut entrada,mut envio,VideoSecurity {},65536)==0 {return false}
+    defer {let _=VideoWin.close(entrada.value)}
+    let pipe:u64=0
+    if VideoWin.handle_flags(envio.value,1,0)!=0 {
+        pipe=video_spawn_com_entrada("python.exe",args,0,entrada.value)
+    }
+    if pipe==0 {let _=VideoWin.close(envio.value);return false}
+    g.pipe=pipe
+    g.entrada=envio.value
+    g.bytes=Vec.filled(18,0)
+    true
+}
+
+priv fn grao_exr_fonte_args(f:AnaliseExrFonte,reg:Vec<f32>)->Vec<str> {
+    if f.arquivo.is_empty() || reg.len()!=4 {return []}
+    [f.arquivo.clone(),f.camada.clone(),f.mix.clone(),"${reg[0]}","${reg[1]}","${reg[2]}","${reg[3]}"]
+}
+
+priv fn grao_exr_medida(bytes:[u8],i:u64)->Option<AnaliseGrao> {
+    if bytes[i]!=1 {return .None}
+    .Some(AnaliseGrao {luma:std.f32.from_bits(analise_exr_u32(bytes,i+1)),
+                      croma:std.f32.from_bits(analise_exr_u32(bytes,i+5))})
+}
+
+priv fn grao_exr_concluir(mut g:GraoExr,mut c:Curvas,pedido:str,reg_b:Vec<f32>,q:u64)->bool {
+    if pedido.is_empty() || g.em_voo!=pedido {return false}
+    let a=grao_exr_medida(g.bytes,0)
+    let b=grao_exr_medida(g.bytes,9)
+    c.grao=curvas_grao_json(c.reg_a,reg_b,a,b)
+    c.grao_quadro=q
+    g.pronto=pedido.clone()
+    true
+}
+
+priv fn grao_exr_atualizar(mut g:GraoExr,mut c:Curvas,fa:AnaliseExrFonte,fb:AnaliseExrFonte,
+    q:u64,ativo:bool)->bool needs {VideoWin} {
+    let reg_b=curvas_grao_b(c)
+    let pedido=if ativo && !fa.arquivo.is_empty() && c.reg_a.len()==4 {
+        let fontes:Vec<Vec<str>>=[grao_exr_fonte_args(fa,c.reg_a),grao_exr_fonte_args(fb,reg_b)]
+        std.json.encode(fontes)
+    } else {""}
+    let mudou=false
+    if !g.pronto.is_empty() && g.pronto!=pedido {
+        g.pronto=""
+    }
+    if g.inicio!=0 {
+        let n=video_pipe_disponivel(g.pipe,mut g.bytes.items.slice_mut(g.lidos,18))
+        g.lidos+=n
+        if g.lidos==18 {
+            mudou=grao_exr_concluir(mut g,mut c,pedido,reg_b,q)
+            g.inicio=0
+            g.lidos=0
+        } else if video_saida(g.pipe) is .Some(_) || std.u64.saturating_sub(VideoWin.relogio(),g.inicio)>10000 {
+            grao_exr_fechar(mut g)
+            return mudou
+        }
+    }
+    if g.inicio!=0 || pedido.is_empty() || pedido==g.pronto {return mudou}
+    // There is one request in flight and each write fits the input pipe.
+    let bytes=std.bytes.of_str("$pedido\n")
+    if bytes.len()>65536 || !grao_exr_abrir(mut g) {return mudou}
+    let escrito=VideoReadOut {}
+    if VideoWin.escrever(g.entrada,bytes,bytes.len().to_u32(),mut escrito,0)==0 || escrito.bytes.to_u64()!=bytes.len() {
+        grao_exr_fechar(mut g)
+        return mudou
+    }
+    g.inicio=VideoWin.relogio()
+    g.em_voo=move pedido
+    mudou
+}
+
+test "grão EXR tardio não toma o lugar do quadro nem da região atual" {
+    let g=GraoExr {em_voo:"quadro1/roiA",bytes:Vec.filled(18,0)}
+    let c=Curvas {}
+    assert !grao_exr_concluir(mut g,mut c,"quadro2/roiA",[],2)
+    assert !grao_exr_concluir(mut g,mut c,"quadro1/roiB",[],1)
+    assert c.grao=="null"
+    assert grao_exr_concluir(mut g,mut c,"quadro1/roiA",[],1)
+    assert c.grao_quadro==1
+    grao_exr_invalidar(mut g)
+    assert !grao_exr_concluir(mut g,mut c,"quadro1/roiA",[],1)
+}

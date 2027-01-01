@@ -1,0 +1,64 @@
+namespace motor
+
+// No vídeo o decoder entrega BGRA de tela. A grade usa a densidade do Rolo.
+priv fn qc_linhas_video(p:[u8],w:u64,h:u64,vertical:bool)->(u64,u64,bool) {
+    let n=if vertical {w} else {h}
+    let len=if vertical {h} else {w}
+    let dx=if vertical {w*4} else {4u64}
+    let dy=if vertical {4u64} else {w*4}
+    let faixa:Vec<f32>=Vec.filled(len*3,0.0)
+    let passo=std.num.max(1,n/120)
+    let marcados=0u64
+    let total=0u64
+    let y=0u64
+    while y<n {
+        for x in 0..len {
+            let i=y*dy+x*dx
+            faixa[3*x]=p[i+2].to_f32()
+            faixa[3*x+1]=p[i+1].to_f32()
+            faixa[3*x+2]=p[i].to_f32()
+        }
+        marcados+=qc_degraus(faixa)
+        total+=len
+        y+=passo
+    }
+    if n>=3 {
+        for lado in 0..2 {
+            let a=if lado==0 {0u64} else {(n-1)*dy}
+            let b=if lado==0 {dy} else {(n-2)*dy}
+            let c=if lado==0 {2*dy} else {(n-3)*dy}
+            let varia=false
+            let iguais=true
+            for x in 0..len {
+                let i=x*dx
+                for k in 0..3 {
+                    if p[a+i+k]!=p[a+k] {varia=true}
+                    if p[a+i+k]!=p[b+i+k] || p[a+i+k]!=p[c+i+k] {iguais=false;break}
+                }
+                if !iguais {break}
+            }
+            if varia && iguais {return (marcados,total,true)}
+        }
+    }
+    (marcados,total,false)
+}
+
+priv fn qc_espacial_video(p:[u8],w:u64,h:u64)->u64 {
+    if w==0 || h==0 || p.len!=4*w*h {return 64}
+    let (m,n,a)=qc_linhas_video(p,w,h,false)
+    let (u,v,b)=qc_linhas_video(p,w,h,true)
+    let flags=if a || b {256u64} else {0u64}
+    if (m+u)*20>n+v {flags|=32}
+    flags
+}
+
+test "vídeo: faixa chapada não é borda esticada e rampa em degraus acusa banding" {
+    let p:Vec<u8>=Vec.filled(64*40*4,86)
+    assert qc_espacial_video(p,64,40)==0
+    for i in 0..64*40 {
+        p[i*4]=(86+i%64/8).to_u8()
+    }
+    assert qc_espacial_video(p,64,40)==288
+    for i in 0..64*40 {p[i*4]=(i%64+i/64).to_u8()}
+    assert qc_espacial_video(p,64,40)==0
+}

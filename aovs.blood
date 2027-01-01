@@ -1,0 +1,321 @@
+namespace motor
+
+priv struct GrupoLuz {
+    nome:str,
+    stops:f64=0.0,
+    r:f64=1.0,
+    g:f64=1.0,
+    b:f64=1.0,
+    solo:bool=false,
+    mudo:bool=false,
+}
+
+priv struct MixerLuzes {
+    base:str="",
+    grupos:Vec<GrupoLuz>=[],
+    aberto:bool=false,
+    primeiro:u64=0,
+}
+
+priv fn luzes_grupos(camadas:Vec<str>,anterior:MixerLuzes)->MixerLuzes {
+    let l = MixerLuzes {aberto:anterior.aberto}
+    for nome in camadas {
+        let prefixo = "${nome}_"
+        let filhos:u64 = 0
+        for g in camadas {
+            if g.len()>prefixo.len() && g.starts_with(prefixo) {filhos+=1}
+        }
+        if filhos>0 && filhos>=l.grupos.len() {
+            l.base=nome.clone()
+            l.grupos.clear()
+            for g in camadas {
+                if g.len()>prefixo.len() && g.starts_with(prefixo) {
+                    let grupo=GrupoLuz {nome:g.clone()}
+                    for antigo in anterior.grupos {
+                        if antigo.nome==g {
+                            grupo=GrupoLuz {nome:g.clone(),stops:antigo.stops,r:antigo.r,g:antigo.g,b:antigo.b,solo:antigo.solo,mudo:antigo.mudo}
+                            break
+                        }
+                    }
+                    l.grupos.push(move grupo)
+                }
+            }
+        }
+    }
+    move l
+}
+
+priv fn luzes_pedido(l:MixerLuzes,camada:str)->str {
+    if camada!=l.base || l.grupos.is_empty() {return ""}
+    let alterado=false
+    let solo=false
+    for g in l.grupos {
+        solo=solo || g.solo
+        alterado=alterado || g.solo || g.mudo || g.stops!=0.0 || g.r!=1.0 || g.g!=1.0 || g.b!=1.0
+    }
+    if !alterado {return ""}
+    let peso:f64=if solo {0.0} else {1.0}
+    let pedido="${l.base}\t$peso\t$peso\t$peso"
+    for g in l.grupos {
+        let ganho=if g.mudo || (solo && !g.solo) {0.0} else {std.f64.exp2(g.stops)}
+        let r=g.r*ganho-peso
+        let verde=g.g*ganho-peso
+        let b=g.b*ganho-peso
+        if r!=0.0 || verde!=0.0 || b!=0.0 {pedido="${pedido}\t${g.nome}\t$r\t$verde\t$b"}
+    }
+    move pedido
+}
+
+priv fn luzes_area(a:RetVisor,l:MixerLuzes)->RetVisor {
+    let largura=if l.aberto && !l.grupos.is_empty() {std.num.min(274,a.w/2)} else {0}
+    RetVisor {x:a.x+a.w-largura,y:a.y,w:largura,h:a.h}
+}
+
+priv fn luzes_linhas(a:RetVisor)->u64 {
+    std.num.max(0,(a.h-64)/48).to_u64()
+}
+
+priv fn luzes_primeiro(l:MixerLuzes,linhas:u64)->u64 {
+    std.num.min(l.primeiro,if l.grupos.len()>linhas {l.grupos.len()-linhas} else {0})
+}
+
+priv fn luzes_clique(mut l:MixerLuzes,a:RetVisor,x:i32,y:i32,id:u64,flags:u64)->bool {
+    if a.w==0 || !visor_dentro(a,x,y) {return false}
+    let dy=y-a.y
+    let dx=x-a.x
+    let linhas=luzes_linhas(a)
+    if id==513 || id==519 || id==522 {l.primeiro=luzes_primeiro(l,linhas)}
+    if id==522 {
+        let maximo=if l.grupos.len()>linhas {l.grupos.len()-linhas} else {0}
+        if visor_coord(flags>>16)>0 {
+            if l.primeiro>0 {l.primeiro-=1}
+        } else {l.primeiro=std.num.min(maximo,l.primeiro+1)}
+    }
+    if id!=513 && id!=519 {return true}
+    if dy>=a.h-28 {
+        if id==513 {
+            for i in 0..l.grupos.len() {
+                let nome=l.grupos[i].nome.clone()
+                l.grupos[i]=GrupoLuz {nome:move nome}
+            }
+        }
+        return true
+    }
+    if dy<34 {return true}
+    let linha=((dy-34)/48).to_u64()
+    let i=l.primeiro+linha
+    if linha>=linhas || i>=l.grupos.len() || (dy-34)%48<24 {return true}
+    let botao=std.num.min(6,dx*7/a.w)
+    let g=l.grupos[i].clone()
+    let passo=if id==513 {-0.1} else {0.1}
+    match botao {
+        0 => {if id==513 {g.stops=std.f64.clamp(g.stops-0.5,-10.0,10.0)}}
+        1 => {if id==513 {g.stops=std.f64.clamp(g.stops+0.5,-10.0,10.0)}}
+        2 => {g.r=std.f64.clamp(g.r+passo,0.0,1.0)}
+        3 => {g.g=std.f64.clamp(g.g+passo,0.0,1.0)}
+        4 => {g.b=std.f64.clamp(g.b+passo,0.0,1.0)}
+        5 => {if id==513 {g.solo=!g.solo}}
+        _ => {if id==513 {g.mudo=!g.mudo}}
+    }
+    l.grupos[i]=move g
+    true
+}
+
+priv fn luzes_reencadrar(mut s:Estado) {
+    s.zoom=1.0
+    s.visor.pan_x=0.0
+    s.visor.pan_y=0.0
+}
+
+priv fn luzes_pintar(dc:u64,a:RetVisor,l:MixerLuzes,camada:str) needs { BarraWin } {
+    if a.w==0 {return}
+    let guardado=BarraWin.salvar(dc)
+    BarraWin.fundo(dc,1)
+    let fonte=barra_fonte("Segoe UI",13)
+    if fonte!=0 {BarraWin.selecionar(dc,fonte)}
+    barra_ret(dc,BARRA_MOLDURA,a.x,a.y,a.w,a.h)
+    barra_ret(dc,BARRA_LINHA,a.x,a.y,1,a.h)
+    barra_texto(dc,if camada==l.base {"Luzes · Shift+L"} else {"Ver a beauty"},BARRA_AMBAR,a.x+8,a.y,a.w-16,32,0)
+    let linhas=luzes_linhas(a)
+    let primeiro=luzes_primeiro(l,linhas)
+    let rotulos:Vec<str>=["−","+","R","G","B","S","M"]
+    for n in 0..linhas {
+        let i=primeiro+n
+        if i>=l.grupos.len() {break}
+        let g=l.grupos[i]
+        let y=a.y+34+n.to_i32()*48
+        let curto=g.nome[l.base.len()+1..g.nome.len()]
+        barra_texto(dc,curto,BARRA_FORTE,a.x+8,y,a.w-76,24,0)
+        barra_texto(dc,barra_exposicao(g.stops),BARRA_TEXTO,a.x+a.w-70,y,62,24,2)
+        for k in 0..7 {
+            let x=a.x+(a.w*k.to_i32()+6)/7
+            let fim=a.x+(a.w*(k+1).to_i32()+6)/7
+            let aceso=(k==5 && g.solo) || (k==6 && g.mudo) || (k==2 && g.r!=1.0) ||
+                (k==3 && g.g!=1.0) || (k==4 && g.b!=1.0)
+            let texto=match k {2=>luzes_cor("R",g.r),3=>luzes_cor("G",g.g),4=>luzes_cor("B",g.b),_=>rotulos[k].clone()}
+            barra_ret(dc,if aceso {0x353535} else {0x242424},x+1,y+24,fim-x-2,22)
+            barra_texto(dc,texto,if aceso {BARRA_AMBAR} else {BARRA_TEXTO},x,y+24,fim-x,22,1)
+        }
+    }
+    barra_texto(dc,"Original   ·   RGB: esq − / dir +",BARRA_TEXTO,a.x+8,a.y+a.h-28,a.w-16,26,0)
+    BarraWin.restaurar(dc,guardado)
+    if fonte!=0 {let _=BarraWin.apagar(fonte)}
+}
+
+priv fn luzes_cor(nome:str,valor:f64)->str {
+    if valor>=0.999 {"$nome"} else {"$nome ${std.f64.round(valor*100.0).to_u64()}"}
+}
+
+priv struct SondaExr {
+    job:u64=0,
+    quadro:u64=std.u64.MAX,
+    bytes:Vec<u8>=[],
+    lidos:u64=0,
+}
+
+priv fn sonda_limpar(mut p:SondaExr) needs {VideoWin} {
+    fechar_video(p.job)
+    p=SondaExr {}
+}
+
+priv fn sonda_atualizar(mut p:SondaExr,quadro:u64,path:str,camada:str,mix:str,w:i32,h:i32) -> bool needs {VideoWin} {
+    if p.quadro!=quadro {
+        sonda_limpar(mut p)
+        p.quadro=quadro
+        let args=exr_args("linear",ExrCor {desligada:true})
+        if args.is_empty() {return false}
+        args.push(camada.clone())
+        args.push(mix.clone())
+        args.push("$w")
+        args.push("$h")
+        args.push(path.clone())
+        p.job=video_spawn("python.exe",args)
+        if p.job!=0 {p.bytes=Vec.filled(w.to_u64()*h.to_u64()*16,0)}
+    }
+    if p.job==0 {return false}
+    let limite=std.num.min(p.bytes.len(),p.lidos+8388608)
+    while p.lidos<limite {
+        let n=VideoReadOut {}
+        if VideoWin.peek(p.job&4294967295,0,0,0,mut n,0)==0 {
+            fechar_video(p.job)
+            p.job=0
+            p.bytes.clear()
+            return false
+        }
+        if n.bytes==0 {return false}
+        let fim=std.num.min(limite,p.lidos+n.bytes.to_u64())
+        let lidos=video_read(p.job,mut p.bytes[p.lidos..fim])
+        if lidos==0 {
+            fechar_video(p.job)
+            p.job=0
+            p.bytes.clear()
+            return false
+        }
+        p.lidos+=lidos
+    }
+    if p.lidos!=p.bytes.len() {return false}
+    fechar_video(p.job)
+    p.job=0
+    true
+}
+
+priv fn sonda_float(bytes:[u8],i:u64)->f64 {
+    let bits=bytes[i].to_u32() | (bytes[i+1].to_u32()<<8) | (bytes[i+2].to_u32()<<16) | (bytes[i+3].to_u32()<<24)
+    std.f32.from_bits(bits).to_f64()
+}
+
+priv fn sonda_rgba(p:SondaExr,x:i32,y:i32,w:i32,h:i32)->str {
+    if p.bytes.is_empty() || p.lidos!=p.bytes.len() || x<0 || y<0 || x>=w || y>=h {return ""}
+    let i=((h-1-y).to_u64()*w.to_u64()+x.to_u64())*16
+    if i+15>=p.bytes.len() {return ""}
+    "r ${sonda_float(p.bytes,i)}  g ${sonda_float(p.bytes,i+4)}  b ${sonda_float(p.bytes,i+8)}  a ${sonda_float(p.bytes,i+12)}"
+}
+
+priv struct CriptoExr {
+    ligado:bool=false,
+    conjunto:u64=0,
+    quadro:u64=std.u64.MAX,
+    ids:str="",
+    nomes:str="",
+    mascara:Vec<u8>=[],
+}
+
+priv fn cripto_exr(mut c:CriptoExr,acao:str,quadro:u64,path:str,camada:str,conjunto:str,x:i32,y:i32,w:i32,h:i32) -> bool needs {VideoWin} {
+    c.quadro=quadro
+    let args=exr_args("crypto",ExrCor {desligada:true})
+    if args.is_empty() {return false}
+    for v in [camada.clone(),conjunto.clone(),c.ids.clone(),acao.clone(),"$x","$y","$w","$h",path.clone()] {args.push(v.clone())}
+    let job=video_spawn("python.exe",args)
+    if job==0 {return false}
+    defer fechar_video(job)
+    let leitor=FilaSaida {handle:job,bytes:Vec.filled(32768,0)}
+    let cab=fila_linha(mut leitor,8192).split("\t")
+    if cab.len()!=3 || cab[0]!="OK" {return false}
+    let mask:Vec<u8>=[]
+    if !cab[1].is_empty() {
+        mask=Vec.filled(w.to_u64()*h.to_u64(),0)
+        if !fila_pixels(leitor,mut mask) {return false}
+    }
+    if !fila_exit_ok(job) {return false}
+    c.ids=cab[1].clone()
+    c.nomes=cab[2].clone()
+    c.mascara=move mask
+    true
+}
+
+priv fn cripto_ambar(mut frame:[u8],mascara:[u8]) {
+    if frame.len!=mascara.len*4 {return}
+    let ambar:Vec<u32>=[79,166,214]
+    for i in 0..mascara.len {
+        let a=mascara[i].to_u32()
+        if a==0 {continue}
+        for k in 0..3 {
+            let x=i*4+k
+            frame[x]=((frame[x].to_u32()*(255-a)+ambar[k]*a+127)/255).to_u8()
+        }
+    }
+}
+
+priv fn cripto_texto(c:CriptoExr,conjuntos:Vec<str>,tocando:bool)->str {
+    if !c.ligado && c.ids.is_empty() {return ""}
+    if tocando {return if c.ligado {"Cryptomatte  ·  pause para escolher"} else {""}}
+    if conjuntos.is_empty() {return "Este EXR não tem Cryptomatte"}
+    let nome=conjuntos[c.conjunto].split(".")
+    let curto=nome[nome.len()-1]
+    let troca=if conjuntos.len()>1 {"  ·  Shift+K troca"} else {""}
+    if c.nomes.is_empty() {"$curto  ·  clique escolhe  ·  Shift+clique alterna  ·  K sai$troca"}
+    else {"$curto  ·  ${c.nomes}$troca"}
+}
+
+test "mixer EXR usa beauty residual e preserva os ajustes ao trocar de versão" {
+    let nomes:Vec<str>=["C","C_fill","C_key","depth"]
+    let l=luzes_grupos(nomes,MixerLuzes {})
+    assert l.base=="C" && l.grupos.len()==2
+    assert luzes_pedido(l,"C").is_empty()
+    l.grupos[0].mudo=true
+    l.grupos[1].stops=1.0
+    let a=luzes_pedido(l,"C").split("\t")
+    assert a.len()==12 && a[4]=="C_fill" && a[8]=="C_key"
+    l.grupos[1].solo=true
+    assert luzes_pedido(l,"C").split("\t").len()==8
+    assert luzes_pedido(l,"depth").is_empty()
+    let novo=luzes_grupos(nomes,l)
+    assert novo.grupos[1].solo && novo.grupos[1].stops==1.0
+    let painel=RetVisor {x:500,y:0,w:280,h:240}
+    assert luzes_clique(mut novo,painel,560,60,513,0)
+    assert novo.grupos[0].stops==0.5
+    assert luzes_clique(mut novo,painel,600,60,513,0)
+    assert novo.grupos[0].r==0.9
+    assert luzes_clique(mut novo,painel,550,223,513,0)
+    assert luzes_pedido(novo,"C").is_empty()
+}
+
+test "sonda EXR mantém negativos e HDR e o Cryptomatte mantém alpha" {
+    let s=SondaExr {bytes:[0,0,128,191,0,0,0,64,0,0,0,0,0,0,128,63],lidos:16}
+    assert sonda_float(s.bytes,0)==-1.0 && sonda_float(s.bytes,4)==2.0
+    assert !sonda_rgba(s,0,0,1,1).is_empty()
+    let b:Vec<u8>=[0,0,0,63,1,2,3,128]
+    cripto_ambar(mut b,[255,0])
+    assert b[0]==79 && b[1]==166 && b[2]==214 && b[3]==63
+    assert b[4]==1 && b[7]==128
+}

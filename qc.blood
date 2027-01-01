@@ -1,0 +1,277 @@
+namespace motor
+
+priv fn qc_positive(x: i64) -> u64 {
+    if x < 0 { 0 } else { x.to_u64() }
+}
+
+priv fn qc_janela(w: u64, h: u64, dw: u64, dh: u64, ox: i64, oy: i64, mut out: [u64]) {
+    out[0] = qc_positive(-ox)
+    out[1] = qc_positive(ox + w.to_i64() - dw.to_i64())
+    out[2] = qc_positive(-oy)
+    out[3] = qc_positive(oy + h.to_i64() - dh.to_i64())
+    let right = qc_positive(dw.to_i64() - ox)
+    let bottom = qc_positive(dh.to_i64() - oy)
+    out[4] = if out[0] < w { out[0] } else { w }
+    out[5] = if right < w { right } else { w }
+    out[6] = if out[2] < h { out[2] } else { h }
+    out[7] = if bottom < h { bottom } else { h }
+}
+
+pub fn qc_media(values: [f32]) -> f32 {
+    let sum: f32 = -0.0
+    for v in values {
+        sum += v
+    }
+    sum / values.len().to_f32()
+}
+
+pub fn qc_dif_mini(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = -0.0
+    let len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..len {
+        sum += std.f32.abs(a[i] - b[i])
+    }
+    let div = if a.len() == 0 { 1 } else { a.len() }
+    sum / div.to_f32()
+}
+
+pub fn qc_alertas_quadro(media: f32, nao_finitos: u64, negativos: u64, amostras: u64, acima: u64, premult: f32, banding: f32) -> u64 {
+    let flags: u64 = 0
+    if media < 0.002 { flags |= 1 }
+    if nao_finitos > 0 { flags |= 2 }
+    let minimo = if amostras == 0 { 1 } else { amostras }
+    if negativos * 1000 > minimo { flags |= 4 }
+    if acima > 0 { flags |= 8 }
+    if premult > 0.02 { flags |= 16 }
+    if banding > 0.05 { flags |= 32 }
+    flags
+}
+
+pub fn qc_alertas_temporais(media: f32, anterior: f32, dif: f32, mediana: f32, pares: u64) -> u64 {
+    if media < 0.002 || anterior < 0.002 {
+        return 0
+    }
+    let flags: u64 = 0
+    if pares >= 8 && dif > 4.0 * mediana + 0.002 { flags |= 1 }
+    if dif == 0.0 { flags |= 2 }
+    flags
+}
+
+priv fn qc_medida_linear(rgba: [u16], mut out: [u64]) -> f32 {
+    let nonfinite: u64 = 0
+    let alpha_nonfinite: u64 = 0
+    let negative: u64 = 0
+    let over: u64 = 0
+    let semi: u64 = 0
+    let unpremult: u64 = 0
+    for pixel in 0..(rgba.len() / 4) {
+        let i = pixel * 4
+        for k in 0..3 {
+            let b = rgba[i + k]
+            if b & 0x7c00 == 0x7c00 { nonfinite += 1 }
+            if b & 0x8000 != 0 && b & 0x7fff != 0 { negative += 1 }
+            if b > 0x4f80 && b < 0x7c00 { over += 1 }
+        }
+        let bits = rgba[i + 3]
+        if bits & 0x7c00 == 0x7c00 { alpha_nonfinite += 1 }
+        if bits > 0 && bits < 0x3c00 {
+            semi += 1
+            let alpha = std.f16.from_bits(bits).to_f32()
+            let limite = alpha + 0.002
+            if std.f16.from_bits(rgba[i]).to_f32() > limite ||
+                std.f16.from_bits(rgba[i + 1]).to_f32() > limite ||
+                std.f16.from_bits(rgba[i + 2]).to_f32() > limite {
+                unpremult += 1
+            }
+        }
+    }
+    out[0] = nonfinite
+    out[1] = alpha_nonfinite
+    out[2] = negative
+    out[3] = over
+    if semi > 500 { unpremult.to_f32() / semi.to_f32() } else { 0.0 }
+}
+
+priv fn qc_degrau(linha: [f32], a: u64, b: u64, la: u64, lb: u64) -> i64 {
+    if la < 6 || lb < 6 { return 0 }
+    let d: f32 = 0.0
+    for c in 0..3 {
+        let x = linha[a * 3 + c]
+        let y = linha[b * 3 + c]
+        if !(x > 1.0 && x < 254.0 && y > 1.0 && y < 254.0) { return 0 }
+        let v = y - x
+        if std.f32.abs(v) > std.f32.abs(d) { d = v }
+    }
+    let delta = std.f32.abs(d)
+    if delta < 0.5 || delta > 3.0 { return 0 }
+    if d > 0.0 { 1 } else { -1 }
+}
+
+priv fn qc_mudou_patamar(linha: [f32], inicio: u64, k: u64) -> bool {
+    for c in 0..3 {
+        if std.f32.abs(linha[k * 3 + c] - linha[inicio * 3 + c]) >= 0.25 { return true }
+    }
+    false
+}
+
+pub fn qc_degraus(linha: [f32]) -> u64 {
+    let len = linha.len() / 3
+    if len == 0 { return 0 }
+    let soma: u64 = 0
+    let marcado_ate: u64 = 0
+    let n: u64 = 0
+    let inicio: u64 = 0
+    let anterior: u64 = 0
+    let largura_anterior: u64 = 0
+    let largura_antes: u64 = 0
+    let antes: i64 = 0
+    for k in 1..=len {
+        if k == len || qc_mudou_patamar(linha, inicio, k) {
+            let largura = k - inicio
+            if n > 0 {
+                let depois = qc_degrau(linha, anterior, inicio, largura_anterior, largura)
+                if depois != 0 && depois == antes {
+                    if n - 2 >= marcado_ate { soma += largura_antes }
+                    if n - 1 >= marcado_ate { soma += largura_anterior }
+                    if n >= marcado_ate { soma += largura }
+                    marcado_ate = n + 1
+                }
+                antes = depois
+                largura_antes = largura_anterior
+            }
+            anterior = inicio
+            largura_anterior = largura
+            inicio = k
+            n += 1
+        }
+    }
+    soma
+}
+
+test "qc_rampa_e_patamar_liso" {
+    let escada: Vec<f32> = []
+    let grao: Vec<f32> = []
+    for k in 0..512 {
+        let nivel = (40 + k * 20 / 512).to_f32()
+        for _canal in 0..3 {
+            escada.push(nivel)
+            grao.push(nivel + ((k * 7919) % 5).to_f32() - 2.0)
+        }
+    }
+    assert qc_degraus(escada) == 512
+    assert qc_degraus(grao) == 0
+    assert qc_degraus([50.0, 50.0, 50.0]) == 0
+}
+
+test "qc_limites_de_alerta" {
+    assert qc_alertas_quadro(0.002, 0, 1, 1000, 0, 0.02, 0.05) == 0
+    assert qc_alertas_quadro(0.001, 1, 1, 999, 1, 0.021, 0.051) == 63
+    assert qc_alertas_temporais(0.01, 0.001, 0.5, 0.01, 8) == 0
+    assert qc_alertas_temporais(0.01, 0.01, 0.0, 0.01, 1) == 2
+    assert qc_alertas_temporais(0.01, 0.01, 0.1, 0.01, 8) == 1
+    assert qc_alertas_temporais(0.01, 0.01, 0.1, 0.01, 7) == 0
+}
+
+test "qc_f16_clipping_e_premult" {
+    let out: Vec<u64> = [0, 0, 0, 0]
+    let rgba: Vec<u16> = []
+    for _i in 0..501 {
+        rgba.push(0x4f81)
+        rgba.push(0xfc00)
+        rgba.push(0x8000)
+        rgba.push(0x3800)
+    }
+    rgba.push(0x4f80)
+    rgba.push(0x7c00)
+    rgba.push(0x0000)
+    rgba.push(0x7e00)
+    assert qc_medida_linear(rgba, mut out) == 1.0
+    assert out[0] == 502 && out[1] == 1 && out[2] == 501 && out[3] == 501
+}
+
+test "qc_miniatura_e_janela" {
+    assert qc_media([0.25, 0.75]) == 0.5
+    assert qc_dif_mini([0.0, 0.5], [1.0]) == 0.5
+    assert qc_dif_mini([], []) == 0.0
+    let out: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    qc_janela(24, 32, 16, 24, -4, -5, mut out)
+    assert out[0] == 4 && out[1] == 4 && out[2] == 5 && out[3] == 3
+    assert out[4] == 4 && out[5] == 20 && out[6] == 5 && out[7] == 29
+}
+
+/// Residual of the center against the mean of its eight neighbors.
+pub fn qc_residuo(plano: [f32], w: u64, h: u64, mut saida: [f32]) {
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let i = y * w + x
+            let inicio = i - w - 1
+            let soma: f32 = -0.0
+            for k in 0..9 {
+                soma += plano[inicio + (k / 3) * w + k % 3]
+            }
+            saida[(y - 1) * (w - 2) + x - 1] = plano[i] - (soma - plano[i]) / 8.0
+        }
+    }
+}
+
+pub fn qc_desvio(mut residuo: [f32], centro: f32) {
+    for i in 0..residuo.len() {
+        residuo[i] = std.f32.abs(residuo[i] - centro)
+    }
+}
+
+pub fn qc_sigma(mad: f32) -> f32 {
+    mad * 1.4826 / std.f32.sqrt(1.125)
+}
+
+priv fn qc_coord(f: f32, n: u64) -> u64 {
+    if std.f32.is_nan(f) || f <= 0.0 { return 0 }
+    if f >= 1.0 { return n }
+    (f * n.to_f32()).to_u64()
+}
+
+pub fn qc_caixa(x: f32, y: f32, w: f32, h: f32, gw: u64, gh: u64, mut out: [u64]) {
+    out[0] = qc_coord(x, gw)
+    out[1] = qc_coord(x + w, gw)
+    out[2] = qc_coord(y, gh)
+    out[3] = qc_coord(y + h, gh)
+}
+
+pub fn qc_centros(n: u64, mut out: [u64]) {
+    let g = out.len()
+    for i in 0..g {
+        let c = (i * 2 + 1) * n / (g * 2)
+        out[i] = if c < n { c } else { n - 1 }
+    }
+}
+
+pub fn qc_mudanca_linha(a: [u8], b: [u8]) -> u64 {
+    let count: u64 = 0
+    for i in 0..a.len() {
+        if std.i32.abs(a[i].to_i32() - b[i].to_i32()) > 2 { count += 1 }
+    }
+    count
+}
+
+test "qc_residuo_ignora_degrade_linear" {
+    let plano: Vec<f32> = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0, 2.0, 3.0, 4.0]
+    let out: Vec<f32> = [99.0]
+    qc_residuo(plano, 3, 3, mut out)
+    assert out[0] == 0.0
+    plano[4] += 0.5
+    qc_residuo(plano, 3, 3, mut out)
+    assert out[0] == 0.5
+    qc_desvio(mut out, 0.75)
+    assert out[0] == 0.25
+    assert std.f32.abs(qc_sigma(1.0) - 1.397807) < 0.00001
+}
+
+test "qc_grade_da_caixa_e_limiar_8bits" {
+    let caixa: Vec<u64> = [0, 0, 0, 0]
+    qc_caixa(-0.2, 0.23, 0.7, 1.0, 100, 20, mut caixa)
+    assert caixa[0] == 0 && caixa[1] == 50 && caixa[2] == 4 && caixa[3] == 20
+    let centros: Vec<u64> = [0, 0, 0, 0]
+    qc_centros(6, mut centros)
+    assert centros[0] == 0 && centros[1] == 2 && centros[2] == 3 && centros[3] == 5
+    assert qc_mudanca_linha([0, 100, 53, 255], [2, 97, 56, 254]) == 2
+}

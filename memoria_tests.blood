@@ -1,0 +1,81 @@
+namespace motor
+
+// Reference memory policy from the Rust player.
+
+// Unidades em bytes. Mantém o mesmo teto em máquinas com muita memória.
+priv fn limite(total: u64) -> u64 {
+    let teto: u64 = 17179869184
+    let quarto = total / 4
+    if quarto < teto { quarto } else { teto }
+}
+
+priv fn reserva(total: u64) -> u64 {
+    let piso: u64 = 2147483648
+    let oitavo = total / 8
+    if oitavo > piso { oitavo } else { piso }
+}
+
+// A RAM já ocupada pelo cache pode ser recuperada. Desconta a reserva
+// antes de somar, inclusive sob pressão e quando o cache já excede o teto.
+priv fn cache(teto: u64, usado: u64, livre: u64, margem: u64) -> u64 {
+    if livre >= margem {
+        let saldo = livre - margem
+        if saldo >= teto || usado >= teto - saldo { return teto }
+        return usado + saldo
+    }
+    let falta = margem - livre
+    if usado <= falta { return 0 }
+    let permitido = usado - falta
+    if permitido > teto { teto } else { permitido }
+}
+
+test "limites por maquina" {
+    let gb: u64 = 1073741824
+    assert limite(16 * gb) == 4 * gb
+    assert limite(128 * gb) == 16 * gb
+    assert reserva(8 * gb) == 2 * gb
+    assert reserva(64 * gb) == 8 * gb
+}
+
+test "pressao, recuperacao e saturacao" {
+    assert cache(16, 7, 0, 8) == 0
+    assert cache(16, 10, 5, 8) == 7
+    assert cache(16, 10, 9, 8) == 11
+    assert cache(16, 10, 18, 8) == 16
+    assert cache(16, std.u64.MAX, 18, 8) == 16
+}
+
+
+priv fn orcamento(disponivel: u64, flags: u8, quadros: u64, fps: u64, mut out: [u64]) {
+    let leve = (flags & 1) != 0
+    let teto = if leve && disponivel > 2147483648 { 2147483648 } else { disponivel }
+    let reserva_b = if !leve && (flags & 2) != 0 { teto / 4 } else { 0 }
+    let comparar = if (flags & 4) != 0 { teto / 4 } else { 0 }
+    let grade = if (flags & 8) != 0 { teto / 4 } else { 0 }
+    let janela = std.u64.MAX
+    if leve {
+        janela = 1
+        if (flags & 16) != 0 {
+            let ideal = if quadros <= fps * 6 { quadros } else { fps }
+            janela = if ideal < 2 { 2 } else { ideal }
+        }
+    }
+    out[0] = teto
+    out[1] = reserva_b
+    out[2] = comparar
+    out[3] = grade
+    out[4] = teto - reserva_b - comparar - grade
+    out[5] = janela
+}
+
+test "reserva da grade e modo leve" {
+    let x: Vec<u64> = [0,0,0,0,0,0]
+    orcamento(103, 14, 0, 24, mut x)
+    assert x[4] == 28 && x[5] == std.u64.MAX
+    orcamento(4000000000, 31, 144, 24, mut x)
+    assert x[0] == 2147483648 && x[1] == 0 && x[4] == 1073741824 && x[5] == 144
+    orcamento(103, 17, 145, 24, mut x)
+    assert x[5] == 24
+    orcamento(103, 1, 145, 24, mut x)
+    assert x[5] == 1
+}

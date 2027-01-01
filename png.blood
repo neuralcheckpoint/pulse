@@ -1,0 +1,152 @@
+namespace motor
+
+priv fn png_be32(mut bytes: [u8], at: u64, value: u32) {
+    bytes[at] = (value >> 24).to_u8()
+    bytes[at + 1] = ((value >> 16) & 255).to_u8()
+    bytes[at + 2] = ((value >> 8) & 255).to_u8()
+    bytes[at + 3] = (value & 255).to_u8()
+}
+
+priv fn png_crc_table() -> Vec<u32> {
+    let table: Vec<u32> = Vec.filled(256, 0)
+    for i in 0u64..256 {
+        let crc = i.to_u32()
+        for bit in 0u64..8 {
+            crc = if (crc & 1) == 0 { crc >> 1 } else { (crc >> 1) ^ 0xedb88320 }
+        }
+        table[i] = crc
+    }
+    table
+}
+
+priv fn png_crc(bytes: [u8], table: [u32]) -> u32 {
+    let crc: u32 = 0xffffffff
+    for byte in bytes {
+        crc = (crc >> 8) ^ table[((crc ^ byte.to_u32()) & 255).to_u64()]
+    }
+    crc ^ 0xffffffff
+}
+
+priv fn png_adler32(bytes: [u8], state: u32) -> u32 {
+    let a = state & 65535
+    let b = state >> 16
+    let start: u64 = 0
+    while start < bytes.len() {
+        // At most 5552 bytes keep both unreduced sums within u32.
+        let left = bytes.len() - start
+        let count = if left < 5552 { left } else { 5552 }
+        for i in start..start + count {
+            a += bytes[i].to_u32()
+            b += a
+        }
+        a %= 65521
+        b %= 65521
+        start += count
+    }
+    (b << 16) | a
+}
+
+// Encodes tightly packed, top-down BGRA as RGB8. Invalid input returns an empty vector.
+pub fn png(pix: [u8], w: i32, h: i32) -> Vec<u8> {
+    png_codificar(pix,w,h,3)
+}
+
+priv fn png_rgba(pix: [u8], w: i32, h: i32) -> Vec<u8> {
+    png_codificar(pix,w,h,4)
+}
+
+priv fn png_codificar(pix: [u8], w: i32, h: i32, canais:u64) -> Vec<u8> {
+    if w <= 0 || h <= 0 { return [] }
+    let cols = w.to_u64()
+    let rows = h.to_u64()
+    if pix.len() != cols * rows * 4 { return [] }
+
+    let row_len = cols * canais + 1
+    let raw_len = row_len * rows
+    let blocks = (raw_len + 65534) / 65535
+    let idat_len = 2 + raw_len + blocks * 5 + 4
+    if idat_len > 2147483647 { return [] }
+
+    let result: Vec<u8> = Vec.filled(57 + idat_len, 0)
+    let header: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0, 73, 68, 65, 84, 120, 1
+    ]
+    for i in 0u64..header.len() { result[i] = header[i] }
+    if canais == 4 { result[25] = 6 }
+    png_be32(mut result, 16, cols.to_u32())
+    png_be32(mut result, 20, rows.to_u32())
+    png_be32(mut result, 33, idat_len.to_u32())
+
+    let table = png_crc_table()
+    let ihdr_crc = png_crc(result[12..29], table)
+    png_be32(mut result, 29, ihdr_crc)
+
+    // Filter bytes are already zero. A pixel can cross a stored-block header.
+    for y in 0u64..rows {
+        let offset = y * row_len + 1
+        let pixel = y * cols * 4
+        let dest = 48 + offset + 5 * (offset / 65535)
+        let room = 65535 - offset % 65535
+        let left = cols
+        while left > 0 {
+            let runs = room / canais
+            let count = if left < runs { left } else { runs }
+            for x in 0u64..count {
+                result[dest + canais * x] = pix[pixel + 4 * x + 2]
+                result[dest + canais * x + 1] = pix[pixel + 4 * x + 1]
+                result[dest + canais * x + 2] = pix[pixel + 4 * x]
+                if canais == 4 { result[dest + canais * x + 3] = pix[pixel + 4 * x + 3] }
+            }
+            if count == left { break }
+            pixel += count * 4
+            dest += count * canais
+            left -= count
+            room -= count * canais
+
+            if room != 0 {
+                for k in 0..canais {
+                    let offset = if k < room { k } else { k + 5 }
+                    let src = if k == 3 { 3 } else { 2 - k }
+                    result[dest + offset] = pix[pixel + src]
+                }
+                pixel += 4
+                dest += canais + 5
+                left -= 1
+                room = 65535 - (canais - room)
+            } else {
+                dest += 5
+                room = 65535
+            }
+        }
+    }
+
+    let src: u64 = 0
+    let dst: u64 = 43
+    let adler: u32 = 1
+    while src < raw_len {
+        let remaining = raw_len - src
+        let len = if remaining > 65535 { 65535 } else { remaining }
+        // Stored DEFLATE blocks are byte-aligned, with little-endian LEN/NLEN.
+        let inverse = len ^ 65535
+        result[dst] = if len == remaining { 1 } else { 0 }
+        result[dst + 1] = (len & 255).to_u8()
+        result[dst + 2] = (len >> 8).to_u8()
+        result[dst + 3] = (inverse & 255).to_u8()
+        result[dst + 4] = (inverse >> 8).to_u8()
+        dst += 5
+        adler = png_adler32(result[dst..dst + len], adler)
+        src += len
+        dst += len
+    }
+
+    png_be32(mut result, dst, adler)
+    let idat_crc = png_crc(result[37..dst + 4], table)
+    png_be32(mut result, dst + 4, idat_crc)
+    let iend: Vec<u8> = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+    for i in 0u64..iend.len() { result[dst + 8 + i] = iend[i] }
+    result
+}

@@ -1,0 +1,378 @@
+namespace motor
+
+priv struct Curvas {
+    anterior:AnaliseGrade=AnaliseGrade {}, indice:u64=std.u64.MAX,
+    quadros:Vec<u64>=[], pares:Map<u64,AnaliseFervura>=Map.new<u64,AnaliseFervura>(),
+    matte:Map<u64,f32>=Map.new<u64,f32>(), alfa:bool=false,
+    caixa:Vec<f32>=[], reg_a:Vec<f32>=[], reg_b:Vec<f32>=[],
+    fora:Map<u64,f32>=Map.new<u64,f32>(), medidos:Vec<u64>=[], b:str="",
+    grao:str="null", grao_quadro:u64=std.u64.MAX, first:str="null", last:str="null",
+}
+
+priv fn nota_contra(p:[u8],iw:i32,ih:i32,foto:ContraFoto,arquivo:str,n:u64)->str {
+    if foto.pixels.is_empty() {return "null"}
+    if analise_contra(p,iw,ih,foto.pixels,foto.w,foto.h) is .Some(v) {
+        return nota_contra_json(v,arquivo,n)
+    }
+    "null"
+}
+
+priv fn nota_contra_json(v:AnaliseContra,arquivo:str,n:u64)->str {
+    let cor="[${v.r},${v.g},${v.b}]"
+    "{\"arquivo\":${mcp_citar(arquivo)},\"quadro\":$n,\"desvio_x\":${v.dx},\"desvio_y\":${v.dy},\"cor_rgb_8bit\":$cor,\"forma\":${v.forma}}"
+}
+
+priv fn nota_contra_exr(ga:[f32],gh:u64,foto:ContraFoto,arquivo:str,n:u64)->str {
+    if ga.len==0 || foto.pixels.is_empty() {return "null"}
+    let gb=analise_contra_grade(foto.pixels,foto.w.to_u64(),foto.h.to_u64(),gh)
+    nota_contra_json(analise_contra_grades(ga,gb,gh),arquivo,n)
+}
+
+priv fn curvas_contra_exr(mut c:Curvas,s:Estado,mut reg:RegistroWorker,f:RegistroExr,n:u64) needs {VideoWin} {
+    let first=s.quadro==0 && !s.contra.first.pixels.is_empty()
+    let last=s.quadro+1==s.total && !s.contra.last.pixels.is_empty()
+    if !(first || last) || f.w<=0 || f.h<=0 {return}
+    let gh=std.num.max(1,128*f.h.to_u64()/f.w.to_u64())
+    if gh>8192 {return}
+    let ga:Vec<f32>=[]
+    let bytes=registro_exr_ler(mut reg,f,"grade",[],128*gh*3)
+    for i in 0..bytes.len()/4 {ga.push(sonda_float(bytes,i*4).to_f32())}
+    if first {c.first=nota_contra_exr(ga,gh,s.contra.first,f.caminho,n)}
+    if last {c.last=nota_contra_exr(ga,gh,s.contra.last,f.caminho,n)}
+}
+
+priv fn curvas_contra(mut c:Curvas,s:Estado,p:[u8],iw:i32,ih:i32,arquivo:str,n:u64) {
+    if s.quadro==0 {c.first=nota_contra(p,iw,ih,s.contra.first,arquivo,n)}
+    if s.quadro+1==s.total {c.last=nota_contra(p,iw,ih,s.contra.last,arquivo,n)}
+}
+
+priv fn curvas_foto(path:str,nota:str)->str {
+    if path.is_empty() {"null"} else {"{\"caminho\":${mcp_citar(path)},\"nota\":$nota}"}
+}
+
+priv fn curvas_referencia(c:Curvas,r:Contra)->str {
+    let modo=if r.cortina {"cortina"} else {"transparencia"}
+    let a=curvas_foto(r.first.caminho,c.first)
+    let b=curvas_foto(r.last.caminho,c.last)
+    "{\"ligado\":${r.ligado},\"modo\":\"$modo\",\"cortina\":${r.corte},\"first\":$a,\"last\":$b}"
+}
+
+priv const CURVAS_LIMITE:u64=50000
+
+@derive(std.Json)
+priv struct CurvasLinha {
+    q:u64=0, alfa:bool=false, tremor:f32=-1.0,
+    fervura:f32=0.0, morph:f32=0.0, dx:i32=0, dy:i32=0, mapa:Vec<f32>=[],
+}
+
+// The producer supplies a consecutive pair. The UI and worker can race to record it.
+priv fn curvas_guardar(mut c:Curvas,q:u64,move f:Option<AnaliseFervura>,t:Option<f32>) {
+    if q==0 || (f is .None && t is .None) {return}
+    let tem_f=c.pares.contains(q)
+    let tem_t=c.matte.contains(q)
+    if !tem_f && !tem_t {
+        if c.quadros.len()>=CURVAS_LIMITE {return}
+        c.quadros.push(q)
+    }
+    if !tem_f && f is .Some(v) {c.pares.insert(q,move v)}
+    if !tem_t && t is .Some(v) {c.matte.insert(q,v)}
+}
+
+priv fn curvas_linha(q:u64,a:AnaliseGrade,b:AnaliseGrade,consecutivos:bool)->str {
+    let l=CurvasLinha {q:q,alfa:!b.alfa.is_empty()}
+    if consecutivos && a.w==b.w && a.h==b.h {
+        l.tremor=analise_tremor(a.alfa,b.alfa) ?? -1.0
+        if analise_fervura(b.w,b.h,a.luma,b.luma) is .Some(f) {
+            l.fervura=f.fervura
+            l.morph=f.morph
+            l.dx=f.dx
+            l.dy=f.dy
+            l.mapa=move f.mapa
+        }
+    }
+    std.json.encode(l)
+}
+
+priv fn curvas_receber(mut c:Curvas,texto:str,q:u64)->bool {
+    let linha:Option<CurvasLinha>=try {.Some(std.json.decode<CurvasLinha>(texto)?)} catch {std.json.Bad {..}=>.None}
+    if linha is .Some(l) {
+        if l.q!=q || (l.mapa.len()!=0 && l.mapa.len()!=288) {return false}
+        c.alfa=c.alfa || l.alfa
+        let t:Option<f32>=if l.tremor>=0.0 && std.f32.is_finite(l.tremor) {.Some(l.tremor)} else {.None}
+        let f:Option<AnaliseFervura>=if l.mapa.len()==288 {
+            .Some(AnaliseFervura {fervura:l.fervura,morph:l.morph,dx:l.dx,dy:l.dy,mapa:move l.mapa})
+        } else {.None}
+        curvas_guardar(mut c,q,move f,t)
+        return true
+    }
+    false
+}
+
+priv fn curvas_tempo(mut c:Curvas,p:[u8],iw:i32,ih:i32,q:u64) {
+    let g=analise_grade(p,iw,ih)
+    curvas_grade(mut c,move g,q)
+}
+
+priv fn curvas_grade(mut c:Curvas,move g:AnaliseGrade,q:u64) {
+    if g.luma.is_empty() || q==c.indice {return}
+    c.alfa=c.alfa || !g.alfa.is_empty()
+    if q>0 && c.indice==q-1 && !c.pares.contains(q) && c.quadros.len()<CURVAS_LIMITE {
+        if analise_fervura(g.w,g.h,c.anterior.luma,g.luma) is .Some(f) {
+            let t=analise_tremor(c.anterior.alfa,g.alfa)
+            curvas_guardar(mut c,q,.Some(move f),t)
+        }
+    }
+    c.anterior=move g
+    c.indice=q
+}
+
+priv fn curvas_temporais(c:Curvas,seq:Vec<str>,quadro:u64,key:bool)->str {
+    let curva:Vec<Vec<f64>>=[]
+    let mapa="null"
+    let ordenados=c.quadros.slice(0,c.quadros.len())
+    ordenados.sort()
+    for q in ordenados {
+        let n=fonte_numero(seq,q)
+        if key {
+            if c.matte.get_view(q) is .Some(t) {curva.push([n.to_f64(),t.to_f64()])}
+        } else if c.pares.get_view(q) is .Some(f) {
+            curva.push([n.to_f64(),f.fervura.to_f64(),f.morph.to_f64()])
+            if n==quadro {
+                let info="\"fervura\":${f.fervura},\"morph\":${f.morph},\"camera_px\":[${f.dx},${f.dy}]"
+                mapa="{\"quadro\":$n,$info,\"mapa\":${std.json.encode(f.mapa)}}"
+            }
+        }
+    }
+    let extra=""
+    if key {
+        let valores:Vec<f32>=[]
+        for ponto in curva {valores.push(ponto[1].to_f32())}
+        let meio=analise_mediana(valores.view_of())
+        let saltos:Vec<u64>=[]
+        for ponto in curva {
+            if analise_matte_salto(ponto[1].to_f32(),meio) {saltos.push(ponto[0].to_u64())}
+        }
+        extra="\"mediana\":$meio,\"indices_salto\":${std.json.encode(saltos)},"
+    }
+    "{${extra}\"medidos\":${curva.len()},\"com_alpha\":${c.alfa},\"curva\":${std.json.encode(curva)},\"atual\":$mapa}"
+}
+
+priv fn curvas_regiao(v:Vec<f32>)->Option<AnaliseCaixa> {
+    if v.len()!=4 {return .None}
+    .Some(AnaliseCaixa {x:v[0],y:v[1],w:v[2],h:v[3]})
+}
+
+priv fn curvas_ruido(p:[u8],iw:i32,ih:i32,v:Vec<f32>,f:AnaliseExrFonte)->Option<AnaliseGrao> needs {VideoWin} {
+    if v.len()!=4 {return .None}
+    if f.arquivo.is_empty() {analise_grao(p,iw,ih,v[0],v[1],v[2],v[3])}
+    else {analise_exr_grao(f,v)}
+}
+
+priv fn curvas_ruido_json(m:Option<AnaliseGrao>)->str {
+    if m is .Some(g) {
+        return "{\"luma\":${g.luma},\"croma\":${g.croma}}"
+    }
+    "null"
+}
+
+priv fn curvas_grao_json(reg_a:Vec<f32>,reg_b:Vec<f32>,a:Option<AnaliseGrao>,b:Option<AnaliseGrao>)->str {
+    "{\"regioes\":{\"a\":${std.json.encode(reg_a)},\"b\":${std.json.encode(reg_b)}},\"a\":${curvas_ruido_json(a)},\"b\":${curvas_ruido_json(b)}}"
+}
+
+priv fn curvas_grao_b(c:Curvas)->Vec<f32> {
+    if c.reg_b.is_empty() {c.reg_a.clone()} else {c.reg_b.clone()}
+}
+
+priv fn curvas_medir(mut c:Curvas,p:[u8],iw:i32,ih:i32,q:u64,b:Comparacao,
+    fa:AnaliseExrFonte,fb:AnaliseExrFonte,medir_grao:bool)->Option<f32> needs {VideoWin} {
+    let tem=b.total>0 && b.quadro!=std.u64.MAX
+    if medir_grao && !c.reg_a.is_empty() {
+        let a=curvas_ruido(p,iw,ih,c.reg_a,fa)
+        let reg_b=curvas_grao_b(c)
+        let r:Option<AnaliseGrao>=if tem {curvas_ruido(b.pixels,b.info.w,b.info.h,reg_b,fb)} else {.None}
+        c.grao=curvas_grao_json(c.reg_a,reg_b,a,r)
+        c.grao_quadro=q
+    }
+    if !tem || c.caixa.is_empty() {return .None}
+    let fora=analise_exr_pedido(fa,fb,p,iw,ih,b.pixels,b.info.w,b.info.h,curvas_regiao(c.caixa))
+    if fora is .Some(v) {
+        if c.fora.get_view(q) is .None {c.medidos.push(q)}
+        c.fora.insert(q,v)
+    }
+    fora
+}
+
+priv fn curvas_qc(c:Curvas,seq:Vec<str>,qc:str,entrega:Option<EntregaVerificada>,versao:Option<str>,versoes:Vec<str>)->str {
+    let dados:Vec<Vec<f64>>=[]
+    for q in c.medidos {
+        if c.fora.get_view(q) is .Some(v) {dados.push([fonte_numero(seq,q).to_f64(),v.to_f64()])}
+    }
+    let pedido=if c.caixa.is_empty() {"null"} else {
+        "{\"caixa\":${std.json.encode(c.caixa)},\"referencia\":${mcp_citar(c.b)},\"amostras\":${std.json.encode(dados)}}"
+    }
+    let cabe=qc[0..qc.len()-1]
+    let extras="\"entrega\":${std.json.encode(entrega)},\"versao\":${std.json.encode(versao)},\"versoes\":${std.json.encode(versoes)}"
+    "{\"qc\":$cabe,$extras},\"pedido\":$pedido,\"grao\":${c.grao}}"
+}
+
+test "curva não contabiliza saltos do cursor como movimento" {
+    let c=Curvas {}
+    let p:Vec<u8>=Vec.filled(64*36*4,255)
+    curvas_tempo(mut c,p,64,36,0)
+    curvas_tempo(mut c,p,64,36,3)
+    assert c.quadros.is_empty()
+    curvas_tempo(mut c,p,64,36,4)
+    assert c.quadros.len()==1
+    assert curvas_temporais(c,[],5,false).contains("\"medidos\":1")
+}
+
+priv fn curvas_caixa(txt:str)->Vec<f32> {
+   try {std.json.decode<Vec<f32>>(txt)?} catch {std.json.Bad {..}=>[]}
+}
+
+priv fn curvas_configurar(mut s:Estado,mut c:Curvas,campos:[str])->str needs {VideoWin} {
+   let fotos=Contra {}
+   for k in 0..2 {
+      let path=mcp_segmento(campos,1+k)
+      if path.is_empty() || path=="-" {continue}
+      let tmp=Contra {}
+      let erro=contra_soltar(mut tmp,[path.clone()])
+      if !erro.is_empty() {return erro}
+      let foto=if tmp.first.pixels.is_empty() {move tmp.last} else {move tmp.first}
+      if k==0 {fotos.first=move foto} else {fotos.last=move foto}
+   }
+   if !mcp_segmento(campos,1).is_empty() {s.contra.first=move fotos.first;c.first="null";s.contra.ligado=true}
+   if !mcp_segmento(campos,2).is_empty() {s.contra.last=move fotos.last;c.last="null";s.contra.ligado=true}
+   let ativar=mcp_segmento(campos,3)
+   if !ativar.is_empty() {s.contra.ligado=ativar=="1"}
+   let modo=mcp_segmento(campos,4)
+   if !modo.is_empty() {s.contra.cortina=modo=="cortina"}
+   s.contra.corte=std.num.parse_f64(mcp_segmento(campos,5)) ?? s.contra.corte
+   ""
+}
+
+priv fn curvas_limpar(mut c:Curvas,mut rev:Revisao,fonte:str) {
+    c.fora=Map.new<u64,f32>()
+    c.medidos.clear()
+    c.b=fonte.clone()
+    c.grao="null"
+    c.grao_quadro=std.u64.MAX
+    revisao_fora_limpar(mut rev)
+}
+
+priv fn medidas_par(mut c:Curvas,mut rev:Revisao,s:Estado,p:[u8],iw:i32,ih:i32,seq:Vec<str>,
+    mut b:Comparacao,fa:AnaliseExrFonte,camada:str,cor:ExrCor,medir_grao:bool) needs {VideoWin} {
+    if c.b!=b.caminho {curvas_limpar(mut c,mut rev,b.caminho)}
+    if c.caixa.is_empty() && (!medir_grao || c.reg_a.is_empty()) {return}
+    let fb=AnaliseExrFonte {}
+    if b.total>0 {
+        let indice=comparacao_indice(seq,b.serie,s.total,b.total,s.quadro)
+        if !comparacao_ler(mut b,indice,camada,s,cor) {c.grao="null";c.grao_quadro=s.quadro;return}
+        fb=analise_exr_fonte(b.caminho,b.serie,indice,camada,"")
+    }
+    if curvas_medir(mut c,p,iw,ih,s.quadro,b,fa,fb,medir_grao) is .Some(f) {revisao_fora(mut rev,s.quadro,f)}
+}
+
+priv fn medidas_lista(mut s:Estado,rev:Revisao,seq:Vec<str>) {
+    let qc=ChecklistQc {entrega:s.checklist.qc.entrega.clone()}
+    for q in 0..rev.medidas.len() {qc.medidos.push(q)}
+    for f in rev.fora {qc.fora.push(f.0)}
+    for a in revisao_alertas(rev,seq) {qc.alertas.push(ChecklistAlerta {quadro:a.quadro,tipo:a.tipo.clone(),motivo:a.motivo.clone()})}
+    s.checklist.qc=move qc
+}
+
+priv fn estado_revisao(resposta:str,r:Revisao,seq:Vec<str>,s:Estado,faixas:FaixasPlayer)->str {
+    let inicio=resposta[0..resposta.len()-1]
+    let idioma=if s.idioma_en {"en"} else {"pt"}
+    "$inicio,${vista_extra_json(s,faixas)},\"idioma\":\"$idioma\",\"revisao\":${revisao_json(r,seq)},\"qc_medidos\":${r.medidas.len()}}"
+}
+
+
+priv fn medida_cli(txt:str)->Vec<f32> {
+    let v:Vec<f32>=[]
+    for t in txt.split(",") {
+        let x=std.num.parse_f64(t.trim()) ?? -1.0
+        if !std.f64.is_finite(x) || x<0.0 || x>1.0 {return []}
+        v.push(x.to_f32())
+    }
+    if v.len()!=4 || v[2]<=0.0 || v[3]<=0.0 || v[0]+v[2]>1.000001 || v[1]+v[3]>1.000001 {return []}
+    move v
+}
+
+priv fn medida_area(dc:u64,r:RetVisor,v:Vec<f32>,cor:u32) needs {BarraWin} {
+    if v.len()!=4 {return}
+    let a=RetVisor {x:r.x+(r.w.to_f32()*v[0]).to_i32(),y:r.y+(r.h.to_f32()*v[1]).to_i32(),
+        w:std.num.max(1,(r.w.to_f32()*v[2]).to_i32()),h:std.num.max(1,(r.h.to_f32()*v[3]).to_i32())}
+    visor_contorno(dc,a,cor)
+}
+
+priv fn medida_fmt(x:f64)->str {
+   let n=std.f64.round(std.f64.abs(x)*100.0).to_u64()
+   let prefixo=if x<0.0 {"-"} else {""}
+   "$prefixo${n/100}.${(n/10)%10}${n%10}"
+}
+
+priv fn medida_grao_par(d:std.json.Value,chave:str)->str {
+   let v=json_campo(d,chave)
+   if mcp_f64(json_campo(v,"luma")) is .Some(l) {
+      let c=mcp_f64(json_campo(v,"croma")) ?? 0.0
+      return "${medida_fmt(l)} / ${medida_fmt(c)}"
+   }
+   "—"
+}
+
+priv fn medida_info(c:Curvas,s:Estado)->str {
+   let msg=""
+   if !c.caixa.is_empty() {
+      let txt=if c.fora.get_view(s.quadro) is .Some(v) {"${medida_fmt(v.to_f64()*100.0)}%"} else {"—"}
+      let titulo=traduz(s.idioma_en,"Fora do pedido","Outside region")
+      msg="$titulo  $txt   "
+   }
+   if !c.reg_a.is_empty() {
+      let v=mcp_json(c.grao)
+      let a=medida_grao_par(v,"a")
+      let b=medida_grao_par(v,"b")
+      let t=traduz(s.idioma_en,"Grão Y / C","Grain Y / C")
+      let alerta=""
+      let ga=json_campo(v,"a")
+      let gb=json_campo(v,"b")
+      if mcp_f64(json_campo(ga,"luma")) is .Some(ya) && mcp_f64(json_campo(gb,"luma")) is .Some(yb) {
+          let razao=analise_razao(ya.to_f32(),yb.to_f32())
+          if razao is .Some(r) {
+              let sinal=if analise_razao_fora(razao) {" !"} else {""}
+              alerta=" A/B Y ${medida_fmt(r.to_f64())}$sinal"
+          }
+      }
+      msg="$msg$t    A $a    B $b$alerta   "
+   }
+   if s.diag==5 {
+      if c.pares.get_view(s.quadro) is .Some(f) {
+         let t=traduz(s.idioma_en,"Fervura","Boil")
+         msg="$msg$t ${medida_fmt(f.fervura.to_f64())}  Morph ${medida_fmt(f.morph.to_f64())}"
+      }
+   }
+   if s.diag==8 || s.diag==9 {
+      if c.matte.get_view(s.quadro) is .Some(v) {
+         let t=traduz(s.idioma_en,"Tremor","Jitter")
+         msg="$msg$t ${medida_fmt(v.to_f64())}"
+      }
+   }
+   if s.contra.ligado && (s.quadro==0 || s.quadro+1==s.total) {
+      let v=mcp_json(if s.quadro==0 {c.first.clone()} else {c.last.clone()})
+      if mcp_f64(json_campo(v,"forma")) is .Some(forma) {
+         let x=mcp_f64(json_campo(v,"desvio_x")) ?? 0.0
+         let y=mcp_f64(json_campo(v,"desvio_y")) ?? 0.0
+         let t=traduz(s.idioma_en,"Forma","Shape")
+         msg="$msg$t ${medida_fmt(forma)}    X ${medida_fmt(100.0*x)}%    Y ${medida_fmt(100.0*y)}%"
+      }
+   }
+   msg
+}
+
+test "região de QC em frações do visor" {
+    assert medida_cli("0,0.1,0.25,0.75").len()==4
+    assert medida_cli("0.1,0,1,1").is_empty()
+    assert medida_cli("0,0,1").is_empty()
+    assert medida_cli("0,0,-1,0.5").is_empty()
+}
+

@@ -1,0 +1,179 @@
+namespace motor
+
+extern service MudancasArquivoWin {
+    fn publicar(@ptr temporario: [u16], @ptr destino: [u16]) -> i32 = "MoveFileW"
+}
+
+// BT.709 on display-coded BGRA8, an approximation of the player's comparison.
+priv fn mudancas_luma(bgra: [u8], i: u64) -> u8 {
+    let soma = 2126 * bgra[i+2].to_u32() + 7152 * bgra[i+1].to_u32() + 722 * bgra[i].to_u32()
+    ((soma + 5000) / 10000).to_u8()
+}
+
+priv fn mudancas_grade(w: u64, h: u64) -> (u64, u64) {
+    let gw = std.num.min(w, 960)
+    (gw, std.num.max(1, gw * h / w))
+}
+
+priv fn mudancas_sinal(celulas: u64, total: u64) -> bool {
+    celulas * 2000 > total
+}
+
+priv fn mudancas_contar(a: [u8], b: [u8], w: u64, xs: [u64], ys: [u64], mut linha_a: [u8], mut linha_b: [u8]) -> u64 {
+    let mudadas: u64 = 0
+    for y in ys {
+        let inicio = y * w
+        for c in 0..xs.len {
+            let i = (inicio + xs[c]) * 4
+            linha_a[c] = mudancas_luma(a, i)
+            linha_b[c] = mudancas_luma(b, i)
+        }
+        mudadas += qc_mudanca_linha(linha_a, linha_b)
+    }
+    mudadas
+}
+
+priv fn mudancas_entrada(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || path.contains("\0") || video_is_exr(path) { return false }
+    let os_path = std.path.OsPath.from_str(path)
+    if !(std.sys.Fs.stat_follow_os(os_path)?.kind is .File) { return false }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let inicio = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 4, mut inicio)?
+    inicio.view_of() != [0x76, 0x2f, 0x31, 0x01]
+}
+
+// Keep the playback conversion and passthrough order, with decode errors made fatal.
+priv fn mudancas_iniciar(path: str, meta: VideoInfo) -> u64 needs { VideoWin } {
+    let args = video_decoder_args()
+    args.push("-xerror")
+    args.push("-i")
+    args.push(path.clone())
+    args.push("-map")
+    args.push("0:v:0")
+    if meta.usar709 {
+        args.push("-vf")
+        args.push("scale=in_color_matrix=bt709")
+    }
+    video_bgra_output(mut args)
+    video_spawn("ffmpeg.exe", args)
+}
+
+priv fn mudancas_eof(handle: u64) -> bool needs { VideoWin } {
+    let byte: Vec<u8> = [0]
+    if video_read(handle, mut byte) != 0 { return false }
+    let process = handle >> 32
+    if VideoWin.wait(process, 1000) != 0 { return false }
+    let status = VideoReadOut {}
+    VideoWin.status(process, mut status) != 0 && status.bytes == 0
+}
+
+priv fn mudancas_erro(msg: str, codigo: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+    codigo
+}
+
+priv fn mudancas_gravar(fd: std.os.Fd, a: u64, b: u64, meta: VideoInfo) -> u8
+    needs { VideoWin, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let w = meta.w.to_u64()
+    let h = meta.h.to_u64()
+    let (gw, gh) = mudancas_grade(w, h)
+    let total = gw * gh
+    let xs: Vec<u64> = Vec.filled(gw, 0)
+    let ys: Vec<u64> = Vec.filled(gh, 0)
+    qc_centros(w, mut xs)
+    qc_centros(h, mut ys)
+    let linha_a: Vec<u8> = Vec.filled(gw, 0)
+    let linha_b: Vec<u8> = Vec.filled(gw, 0)
+    let pixels_a: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let pixels_b: Vec<u8> = Vec.filled(w * h * 4, 0)
+    std.sys.Fs.write_all(fd, "quadro,celulas_mudadas,total_celulas,mudou\n")?
+    for index in 0..meta.total {
+        let quadro = index + 1
+        if !ler_video(a, mut pixels_a) || !ler_video(b, mut pixels_b) {
+            return mudancas_erro("A/B: falha de decodificação ou fim prematuro no quadro $quadro.", 1)
+        }
+        let mudadas = mudancas_contar(pixels_a, pixels_b, w, xs, ys, mut linha_a, mut linha_b)
+        let sinal: u8 = if mudancas_sinal(mudadas, total) { 1 } else { 0 }
+        std.sys.Fs.write_all(fd, "$quadro,$mudadas,$total,$sinal\n")?
+    }
+    if !mudancas_eof(a) || !mudancas_eof(b) {
+        return mudancas_erro("A/B: falha de decodificação ou dados além da contagem sondada.", 1)
+    }
+    0
+}
+
+priv fn mudancas_remover(path: std.path.OsPath) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.remove_os(path)? } catch {
+        std.sys.IoError { path: arquivo, .. } => std.sys.Stdio.eprintln("A/B: falha ao remover o CSV temporário $arquivo.")
+    }
+}
+
+priv fn mudancas_publicar(temporario: str, destino: str) -> bool needs { MudancasArquivoWin } {
+    let origem_w = std.sys.utf8_to_utf16_nul(temporario)
+    let destino_w = std.sys.utf8_to_utf16_nul(destino)
+    MudancasArquivoWin.publicar(origem_w, destino_w) != 0
+}
+
+pub fn varrer_mudancas(aprovada: str, nova: str, destino: str) -> u8
+    needs { VideoWin, MudancasArquivoWin, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if destino.is_empty() || destino.contains("\0") || std.sys.Fs.exists(destino)? {
+        return mudancas_erro("A/B: o destino deve ser um arquivo novo.", 2)
+    }
+    if !mudancas_entrada(aprovada)? || !mudancas_entrada(nova)? {
+        return mudancas_erro("A/B: use dois arquivos de vídeo. EXR fica fora desta varredura.", 2)
+    }
+    let a = sondar(aprovada)
+    let b = sondar(nova)
+    if a.imagem || b.imagem {
+        return mudancas_erro("A/B: use dois arquivos de vídeo. Imagens ficam fora desta varredura.", 2)
+    }
+    if a.w <= 0 || a.h <= 0 || a.total == 0 || a.fps <= 0.0 ||
+        a.w != b.w || a.h != b.h || a.total != b.total || a.fps != b.fps {
+        return mudancas_erro("A/B: dimensões, contagem e FPS dos vídeos precisam coincidir.", 2)
+    }
+    let dec_a = mudancas_iniciar(aprovada, a)
+    if dec_a == 0 { return mudancas_erro("A/B: falha ao iniciar a decodificação da aprovada.", 1) }
+    defer fechar_video(dec_a)
+    let dec_b = mudancas_iniciar(nova, b)
+    if dec_b == 0 { return mudancas_erro("A/B: falha ao iniciar a decodificação da nova.", 1) }
+    defer fechar_video(dec_b)
+    let (pid, nonce) = std.sys.Fs.temp_seed(destino)
+    let temporario = "${destino}.pulsetmp-$pid-$nonce"
+    let os_temp = std.path.OsPath.from_str(temporario)
+    let fd = std.sys.Fs.open(temporario, .CreateNew)?
+    let codigo = try { mudancas_gravar(fd, dec_a, dec_b, a)? } catch {
+        std.sys.IoError { .. } => mudancas_erro("A/B: falha ao gravar o CSV temporário.", 1)
+    }
+    let fechou = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    if codigo != 0 || !fechou {
+        mudancas_remover(os_temp)
+        return if codigo != 0 { codigo } else { mudancas_erro("A/B: falha ao fechar o CSV temporário.", 1) }
+    }
+    // MoveFileW fails atomically if another process has already created the destination.
+    if !mudancas_publicar(temporario, destino) {
+        mudancas_remover(os_temp)
+        return mudancas_erro("A/B: falha ao publicar o CSV. Confira o caminho e se o destino existe.", 1)
+    }
+    std.sys.Stdio.eprintln("A/B: mudança de luma BGRA8 de tela por quadro, sem diagnóstico de defeito.")
+    0
+}
+
+test "mudancas_8bits_centro_e_limiar_estrito" {
+    assert mudancas_luma([255, 0, 0, 0], 0) == 18
+    assert mudancas_luma([0, 255, 0, 0], 0) == 182
+    assert mudancas_luma([0, 0, 255, 0], 0) == 54
+    let a: Vec<u8> = Vec.filled(6 * 4, 0)
+    let b: Vec<u8> = [255,255,255,0, 2,2,2,255, 255,255,255,0, 3,3,3,0, 0,0,0,0, 0,0,0,0]
+    let xs: Vec<u64> = [0, 0, 0]
+    let linha_a: Vec<u8> = Vec.filled(3, 0)
+    let linha_b: Vec<u8> = Vec.filled(3, 0)
+    qc_centros(6, mut xs)
+    assert xs[0] == 1 && xs[1] == 3 && xs[2] == 5
+    assert mudancas_contar(a, b, 6, xs, [0], mut linha_a, mut linha_b) == 1
+    assert !mudancas_sinal(5, 10000)
+    assert mudancas_sinal(6, 10000)
+    let (w, h) = mudancas_grade(1920, 1080)
+    assert w == 960 && h == 540
+}

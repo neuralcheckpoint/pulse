@@ -1,0 +1,150 @@
+namespace motor
+
+priv const MENU_OCIO_CONFIG:u64=20
+priv const MENU_OCIO_ENTRADA:u64=21
+priv const MENU_OCIO_DISPLAY:u64=22
+priv const MENU_OCIO_VIEW:u64=23
+priv const MENU_OCIO_LOOK:u64=24
+priv const MENU_OCIO_PADRAO:u64=2068
+priv const MENU_OCIO_TENTAR:u64=2069
+priv const MENU_OCIO_ITEM_0:u64=17179869184
+priv const MENU_OCIO_MAX:u64=65536
+
+@derive(std.Json)
+priv struct OcioConfigItem {nome:str,valor:str}
+@derive(std.Json)
+priv struct OcioDisplay {nome:str,views:Vec<str>}
+@derive(std.Json)
+priv struct OcioCatalogo {
+    configs:Vec<OcioConfigItem>=[], entradas:Vec<str>=[], displays:Vec<OcioDisplay>=[], looks:Vec<str>=[],
+    config:str="", entrada:str="", display:str="", view:str="", look:str="", erro:str="",
+}
+
+priv fn ocio_cor(c:OcioCatalogo,desligada:bool)->ExrCor {
+    ExrCor {config:c.config.clone(),entrada:c.entrada.clone(),display:c.display.clone(),view:c.view.clone(),
+        look:c.look.clone(),desligada}
+}
+
+priv fn ocio_gravada(c:ExrCor)->CorSalva {
+    CorSalva {config:opcao_texto(c.config),entrada:opcao_texto(c.entrada),display:opcao_texto(c.display),
+        view:opcao_texto(c.view),look:opcao_texto(c.look),desligada:c.desligada}
+}
+
+priv fn ocio_pedir(mut job:LegendaJob,cor:ExrCor)->bool needs {VideoWin} {
+    let ponte=fila_ponte_path()
+    if ponte.is_empty() {return false}
+    let script="${ponte[0..ponte.len()-8]}ocio_menu.py"
+    legenda_comando(mut job,"python.exe",["-B","-X","utf8",script,cor.config.clone(),
+        cor.entrada.clone(),cor.display.clone(),cor.view.clone(),cor.look.clone()])
+}
+
+priv fn ocio_views(c:OcioCatalogo,display:str)->Vec<str> {
+    for d in c.displays {if d.nome==display {return d.views.clone()}}
+    []
+}
+
+priv fn ocio_proposta(c:OcioCatalogo,atual:ExrCor,codigo:u64)->Option<ExrCor> {
+    if c.config.is_empty() {return .None}
+    let novo=ocio_cor(c,atual.desligada)
+    if codigo==MENU_OCIO_PADRAO {return .Some(ExrCor {config:c.config.clone()})}
+    if codigo<MENU_OCIO_ITEM_0 {return .None}
+    let resto=codigo-MENU_OCIO_ITEM_0
+    let i=resto%MENU_OCIO_MAX
+    match resto/MENU_OCIO_MAX {
+        MENU_OCIO_CONFIG=>{
+            if i>=c.configs.len() {return .None}
+            return .Some(ExrCor {config:c.configs[i].valor.clone(),desligada:atual.desligada})
+        },
+        MENU_OCIO_ENTRADA=>{
+            if i>=c.entradas.len() {return .None}
+            novo.entrada=c.entradas[i].clone()
+        },
+        MENU_OCIO_DISPLAY=>{
+            if i>=c.displays.len() {return .None}
+            let d=c.displays[i]
+            novo.display=d.nome.clone()
+            novo.view=""
+            for v in d.views {if v==c.view {novo.view=v.clone()}}
+        },
+        MENU_OCIO_VIEW=>{
+            let views=ocio_views(c,c.display)
+            if i>=views.len() {return .None}
+            novo.view=views[i].clone()
+        },
+        MENU_OCIO_LOOK=>{
+            if i>c.looks.len() {return .None}
+            novo.look=if i==0 {""} else {c.looks[i-1].clone()}
+        },
+        _=>{return .None},
+    }
+    .Some(move novo)
+}
+
+priv fn ocio_opcoes(pagina:u64,s:Estado,c:OcioCatalogo,ocupado:bool)->Vec<ItemMenu> {
+    let en=s.idioma_en
+    let itens:Vec<ItemMenu>=[]
+    if ocupado {
+        itens.push(ItemMenu {nome:traduz(en,"Lendo opções de OCIO…","Reading OCIO options…"),habilitado:false})
+        return move itens
+    }
+    if !c.erro.is_empty() {
+        itens.push(ItemMenu {nome:traduz(en,"Reler opções de OCIO","Reload OCIO options"),codigo:MENU_OCIO_TENTAR})
+        return move itens
+    }
+    if c.config.is_empty() {return move itens}
+    if pagina==MENU_COR {
+        let paginas:Vec<u64>=[MENU_OCIO_CONFIG,MENU_OCIO_ENTRADA,MENU_OCIO_DISPLAY,MENU_OCIO_VIEW,MENU_OCIO_LOOK]
+        for p in paginas {itens.push(ItemMenu {nome:menu_pagina(p,en),pagina:p,tecla:"›"})}
+        itens.push(ItemMenu {nome:traduz(en,"Padrão da config","Config default"),codigo:MENU_OCIO_PADRAO})
+        return move itens
+    }
+    let base=MENU_OCIO_ITEM_0+pagina*MENU_OCIO_MAX
+    if pagina==MENU_OCIO_CONFIG {
+        for i in 0..std.num.min(c.configs.len(),MENU_OCIO_MAX) {
+            let item=c.configs[i]
+            itens.push(ItemMenu {nome:item.nome.clone(),codigo:base+i,ativo:c.config==item.valor})
+        }
+        return move itens
+    }
+    let nomes:Vec<str>=[]
+    let atual=""
+    match pagina {
+        MENU_OCIO_ENTRADA=>{nomes=c.entradas.clone();atual=c.entrada.clone()},
+        MENU_OCIO_DISPLAY=>{for d in c.displays {nomes.push(d.nome.clone())};atual=c.display.clone()},
+        MENU_OCIO_VIEW=>{nomes=ocio_views(c,c.display);atual=c.view.clone()},
+        MENU_OCIO_LOOK=>{
+            nomes.push(traduz(en,"Nenhum","None"))
+            for l in c.looks {nomes.push(l.clone())}
+            atual=c.look.clone()
+        },
+        _=>{},
+    }
+    for i in 0..std.num.min(nomes.len(),MENU_OCIO_MAX) {
+        let nome=nomes[i]
+        let ativo=if pagina==MENU_OCIO_LOOK && i==0 {atual.is_empty()} else {nome==atual}
+        itens.push(ItemMenu {nome:nome.clone(),codigo:base+i,ativo})
+    }
+    move itens
+}
+
+priv fn menu_itens_ociosos(pagina:u64,s:Estado,d:DadosMenu,camadas:Vec<str>,fs:FrameStore,faixas:FaixasPlayer,c:OcioCatalogo,ocupado:bool)->Vec<ItemMenu> {
+    let itens=menu_itens(pagina,s,d,camadas,fs,faixas)
+    if (pagina==MENU_COR && (d.exr || d.video)) || (pagina>=MENU_OCIO_CONFIG && pagina<=MENU_OCIO_LOOK) {
+        for item in ocio_opcoes(pagina,s,c,ocupado) {itens.push(item.clone())}
+    }
+    move itens
+}
+
+test "OCIO display conserva uma view comum e usa a padrão se ela não existir" {
+    let c=OcioCatalogo {config:"cfg.ocio",entrada:"linear",display:"SDR",view:"Filme",look:"Contraste",
+        displays:[OcioDisplay {nome:"SDR",views:["Filme"]}, OcioDisplay {nome:"HDR",views:["Filme","PQ"]},
+        OcioDisplay {nome:"Monitor",views:["Padrão"]}],looks:["Contraste"]}
+    let base=MENU_OCIO_ITEM_0+MENU_OCIO_DISPLAY*MENU_OCIO_MAX
+    let .Some(hdr)=ocio_proposta(c,ExrCor {},base+1) else {assert false;return}
+    let .Some(outro)=ocio_proposta(c,ExrCor {},base+2) else {assert false;return}
+    let .Some(padrao)=ocio_proposta(c,ExrCor {desligada:true},MENU_OCIO_PADRAO) else {assert false;return}
+    assert hdr.display=="HDR" && hdr.view=="Filme"
+    assert outro.display=="Monitor" && outro.view.is_empty()
+    assert padrao.config=="cfg.ocio" && padrao.look.is_empty() && !padrao.desligada
+}
+

@@ -1,0 +1,216 @@
+namespace motor
+
+priv fn diag_nome(nome:str)->u64 {
+    match std.text.ascii_lower_str(nome) {
+        "sombras"=>1,"realces"=>2,"saturacao" | "saturação"=>3,"costura"=>4,"temporal"=>5,
+        "valores"=>6,"stops"=>7,"key"=>8,"key cor"=>9,_=>0
+    }
+}
+
+priv fn eh_video(nome:str)->bool {
+    let t=std.text.ascii_lower_str(nome)
+    t.ends_with(".mp4") || t.ends_with(".mov") || t.ends_with(".mkv") || t.ends_with(".webm") ||
+        t.ends_with(".avi") || t.ends_with(".mxf") || t.ends_with(".m4v")
+}
+
+priv fn natural(a:str,b:str)->Ordering {
+    let x:u64=0
+    let y:u64=0
+    while x<a.len() && y<b.len() {
+        if digito_serie(a.byte(x)) && digito_serie(b.byte(y)) {
+            while x<a.len() && a.byte(x)=='0' {x+=1}
+            while y<b.len() && b.byte(y)=='0' {y+=1}
+            let i=x
+            let j=y
+            while x<a.len() && digito_serie(a.byte(x)) {x+=1}
+            while y<b.len() && digito_serie(b.byte(y)) {y+=1}
+            if x-i!=y-j {return (x-i).cmp(y-j)}
+            if a[i..x]!=b[j..y] {return std.text.cmp(a[i..x],b[j..y])}
+        } else {
+            if a.byte(x)!=b.byte(y) {return a.byte(x).cmp(b.byte(y))}
+            x+=1
+            y+=1
+        }
+    }
+    (a.len()-x).cmp(b.len()-y)
+}
+priv fn navegar_pasta(path:str,adiante:bool)->str needs {std.sys.Fs} {
+    let pai=std.path.parent_in(.Windows,path) ?? "."
+    let dir=if pai.is_empty() {"."} else {pai}
+    let nome=std.path.file_name_view_in(.Windows,path) ?? ""
+    let itens=std.sys.Fs.list(dir) ?? []
+    let nomes:Vec<str> = []
+    for i in itens {
+        if i.kind is .File && eh_video(i.name) {nomes.push(i.name.clone())}
+    }
+    if nomes.len()<2 {return ""}
+    nomes.sort_by {a,b=>natural(std.text.ascii_lower_str(a),std.text.ascii_lower_str(b))}
+    for i in 0..nomes.len() {
+        if std.text.eq_ignore_ascii_case(nomes[i],nome) {
+            let j=if adiante {(i+1)%nomes.len()} else {(i+nomes.len()-1)%nomes.len()}
+            return std.path.join_in(.Windows,dir,nomes[j])
+        }
+    }
+    ""
+}
+
+@derive(std.Json)
+priv struct PosicaoSalva {nome:str,quadro:u64}
+@derive(std.Json)
+priv struct Preferencias {
+    mudo:bool=false,volume:u64=100,em_quadros:bool=false,
+    leve:bool=false,posicoes:Vec<PosicaoSalva> = [],idioma:str="pt",cor_ocio:Option<CorSalva>=.None,
+    janela_tam:Option<Vec<f64>> = .None, janela_pos:Option<Vec<f64>> = .None,
+    decodificador:str="auto",
+}
+priv fn arquivo_prefs()->str needs {std.sys.Env,std.sys.Fs} {
+    let destino=std.os.env("PULSE_PREFS") ?? ""
+    if !destino.is_empty() {return destino}
+    let app=std.os.env("LOCALAPPDATA") ?? ""
+    if app.is_empty() {return ""}
+    let dir=std.path.join_in(.Windows,app,"Pulse")
+    if !(std.sys.Fs.exists(dir) ?? false) {let _=std.sys.Fs.create_dir(dir) ?? ()}
+    std.path.join_in(.Windows,dir,"prefs.json")
+}
+priv fn ler_prefs(t:str)->Preferencias needs {std.sys.Fs} {
+    if t.is_empty() {return Preferencias {}}
+    let data=std.sys.Fs.read(t) ?? []
+    preferencias_decodificar(data)
+}
+
+priv fn preferencias_decodificador(modo:str)->str {
+    match modo {"cpu"=>"cpu","gpu"=>"gpu",_=>"auto"}
+}
+
+priv fn preferencias_decodificar(data:[u8])->Preferencias {
+    let p = std.json.decode_bytes<Preferencias>(data) ?? Preferencias {}
+    p.decodificador = preferencias_decodificador(p.decodificador)
+    p
+}
+priv fn posicao_prefs(p:Preferencias,nome:str)->u64 {
+    for item in p.posicoes {if item.nome==nome {return item.quadro}}
+    0
+}
+priv fn lembrar(mut p:Preferencias,nome:str,n:u64) {
+    for i in 0..p.posicoes.len() {
+        if p.posicoes[i].nome==nome {
+            let _ = p.posicoes.remove(i) ?? PosicaoSalva {nome:"",quadro:0}
+            break
+        }
+    }
+    if p.posicoes.len()>=200 {
+        let _ = p.posicoes.remove(0) ?? PosicaoSalva {nome:"",quadro:0}
+    }
+    p.posicoes.push(PosicaoSalva {nome:nome.clone(),quadro:n})
+}
+priv fn gravar_prefs(mut p:Preferencias,t:str,s:Estado,nome:str,mudo_cli:bool) needs {std.sys.Fs} {
+    if t.is_empty() {return}
+    if !mudo_cli {p.mudo=s.mudo}
+    p.volume=s.volume
+    p.em_quadros=s.em_quadros
+    p.leve=s.leve
+    p.decodificador=preferencias_decodificador(s.decodificador)
+    p.idioma=traduz(s.idioma_en,"pt","en")
+    if !nome.is_empty() && s.total>1 {lembrar(mut p,nome,s.quadro)}
+    let _=std.sys.Fs.write_atomic(t,std.json.encode(p)) ?? ()
+}
+
+test "navegação natural de vídeos e preferências limitadas às 200 últimas mídias" {
+    let itens:Vec<str> = ["ep10","ep1","ep02","ep3"]
+    itens.sort_by {a,b=>natural(a,b)}
+    assert itens[0]=="ep1" && itens[1]=="ep02" && itens[2]=="ep3" && itens[3]=="ep10"
+    assert eh_video("TESTE.MOV") && !eh_video("x.exr")
+    let p=Preferencias {}
+    for i in 0..201 {lembrar(mut p,"filme$i",i+1)}
+    lembrar(mut p,"filme200",19)
+    assert p.posicoes.len()==200 && posicao_prefs(p,"filme0")==0 && posicao_prefs(p,"filme200")==19
+    assert diag_nome("saturação")==3 && diag_nome("temporal")==5
+}
+
+
+priv struct Corte {
+    arquivos:Vec<str> = [], totais:Vec<u64> = [], emendas:Vec<Option<MedidaEmenda>> = [],
+    indice:u64=0, continuar:bool=false,
+}
+priv fn chave_shot(path:str)->str {
+    let base=std.text.ascii_lower_str(foto_nome(path))
+    if partes_serie(base) is .Some((ini,_,fim)) {
+        let sep=if ini>0 && base.byte(ini-1)=='.' {ini-1} else {ini}
+        base="${base[0..sep]}${base[fim..base.len()]}"
+    }
+    let digitos=versao_nome(base,true)
+    if digitos.is_empty() {return base}
+    let nome=caminho_com_versao(base,digitos,"0")
+    nome
+}
+priv fn ordenar_corte(lista:Vec<str>)->Corte needs {std.sys.Fs,VideoWin} {
+    let itens:Vec<(str,str)> = []
+    for path in lista {
+        if !arquivo_serie(path) || abc_caminho(path) || indice_fila(path) || eh_sessao(path) {continue}
+        let atual=path.clone()
+        while !versao_caminho(atual).is_empty() {
+            let prox=versao_vizinha(atual,true)
+            if prox.is_empty() || prox==atual {break}
+            atual=move prox
+        }
+        let chave=chave_shot(atual)
+        itens.push((move chave,move atual))
+    }
+    itens.sort_by {a,b=>if a.0==b.0 {std.text.cmp(b.1,a.1)} else {natural(a.0,b.0)}}
+    let corte=Corte {}
+    let anterior=""
+    for t in itens {
+        if t.0!=anterior {
+            let meta=info_comparacao(t.1,ExrCor {desligada:true})
+            if meta.total==0 {continue}
+            let sequencia=serie(t.1)
+            corte.arquivos.push(t.1.clone())
+            corte.totais.push(if sequencia.is_empty() {meta.total} else {sequencia.len()})
+            anterior=t.0.clone()
+        }
+    }
+    move corte
+}
+priv fn passo_corte(mut corte:Corte,proximo:bool,tocando:bool)->str {
+    let n=corte.arquivos.len()
+    if n==0 {return ""}
+    corte.indice=if proximo {(corte.indice+1)%n} else {(corte.indice+n-1)%n}
+    corte.continuar=tocando
+    corte.arquivos[corte.indice].clone()
+}
+test "ordem dos shots e retorno circular do corte" {
+    let c=Corte {arquivos:["a.mp4","b.mp4"]}
+    assert passo_corte(mut c,false,false)=="b.mp4" && !c.continuar
+    assert passo_corte(mut c,true,true)=="a.mp4" && c.continuar
+    assert chave_shot("seq_009_v002.mov")==chave_shot("seq_009_v011.mov")
+    assert chave_shot("seq_009_v002.mov")!=chave_shot("seq_008_v002.mov")
+    assert chave_shot("seq_009_v002.101.exr")==chave_shot("seq_009_v011.120.exr")
+}
+test "entrada e saída alternam, passam pelo outro limite e voltam ao intervalo inteiro" {
+    let s=novo()
+    s.total=12
+    s.fim=11
+    s.quadro=3
+    tecla(mut s,79)
+    s.quadro=7
+    tecla(mut s,73)
+    assert s.ini==7 && s.fim==11
+    tecla(mut s,73)
+    assert s.ini==0
+    s.quadro=11
+    tecla(mut s,39)
+    assert s.quadro==0
+    tecla(mut s,37)
+    assert s.quadro==11
+}
+
+
+test "Idioma tem padrão em preferências antigas e preserva outros campos" {
+    let antiga=std.json.decode<Preferencias>(r#"{"mudo":true,"volume":46,"em_quadros":true,"leve":false,"posicoes":[]}"#) ?? Preferencias {}
+    assert antiga.idioma=="pt" && antiga.volume==46 && antiga.mudo && antiga.em_quadros
+    let nova=Preferencias {idioma:"en",volume:85,leve:true}
+    let bytes=std.json.encode(nova)
+    let rodada=std.json.decode<Preferencias>(bytes) ?? Preferencias {}
+    assert idioma_ingles(rodada.idioma) && rodada.volume==85 && rodada.leve
+}
+

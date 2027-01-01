@@ -1,0 +1,48 @@
+namespace motor
+
+test "proxy respeita modo leve, tamanho e exclusões de formato" {
+    let s=novo()
+    let hd=VideoInfo {w:1921,h:1081,total:3,fps:24.0}
+    let (off_w,off_h)=video_proxy_tamanho(hd,video_proxy_pedido(s))
+    assert off_w==0 && off_h==0
+    s.leve=true
+    assert !video_proxy_pedido(s)
+    s.tocando=true
+    let (pw,ph)=video_proxy_tamanho(hd,video_proxy_pedido(s))
+    assert pw==960 && ph==540
+    s.tocando=false
+    assert !video_proxy_pedido(s)
+    s.proxy=true
+    assert video_proxy_pedido(s)
+    let (sw,sh)=video_proxy_tamanho(VideoInfo {w:639,h:360,total:3,fps:24.0},true)
+    assert sw==0 && sh==0
+    let hdr=VideoInfo {w:1920,h:1080,total:3,fps:24.0,curva:1}
+    let (hw,hh)=video_proxy_tamanho(hdr,true)
+    assert hw==0 && hh==0
+    let (iw,ih)=video_proxy_tamanho(VideoInfo {w:1920,h:1080,total:1,fps:24.0,imagem:true},true)
+    assert iw==0 && ih==0
+}
+
+test "seleção de hardware e ordem dos filtros FFmpeg" {
+    let meta=video_metadata("[STREAM]\nwidth=3840\nheight=2160\ncodec_name=HEVC\npix_fmt=yuv420p\nr_frame_rate=24/1\navg_frame_rate=24/1\nnb_frames=24\n[/STREAM]",false).info
+    assert meta.hw_codec==2 && meta.usar709 && !meta.exato
+    assert video_gpu(meta,"auto") && video_gpu(meta,"gpu") && !video_gpu(meta,"cpu")
+    let h264=VideoInfo {w:3840,h:2160,total:24,fps:24.0,hw_codec:video_codec_hw("h264")}
+    let prores=VideoInfo {w:3840,h:2160,total:24,fps:24.0,hw_codec:video_codec_hw("prores")}
+    assert !video_gpu(h264,"auto") && video_gpu(h264,"gpu") && !video_gpu(prores,"gpu")
+    let args=video_args_reproducao("fixture.mov",4,24.0,meta,"bgra",true,1920,1080)
+    let hw:u64=0
+    let entrada:u64=0
+    let filtros:u64=0
+    for i in 0..args.len() {
+        if args[i]=="-hwaccel" {hw=i}
+        if args[i]=="-i" {entrada=i}
+        if args[i]=="-vf" {filtros=i}
+    }
+    assert hw>0 && hw<entrada && entrada<filtros
+    assert args[hw+1]=="d3d11va"
+    assert args[filtros+1]=="trim=start_frame=4,scale=1920:1080:flags=fast_bilinear:in_color_matrix=bt709"
+    let cpu=video_args_reproducao("fixture.mov",4,24.0,meta,"bgra",false,0,0)
+    for a in cpu {assert a!="-hwaccel"}
+}
+

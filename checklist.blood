@@ -1,0 +1,624 @@
+namespace motor
+
+priv struct ChecklistAlerta {quadro:u64,tipo:str,motivo:str}
+priv struct ChecklistEntrega {id:str,ok:bool,detalhe:str}
+priv struct ChecklistQc {
+    medidos:Vec<u64>=[],fora:Vec<u64>=[],alertas:Vec<ChecklistAlerta>=[],entrega:Vec<ChecklistEntrega>=[]
+}
+priv struct ChecklistFonte {
+    arquivo:str,seq:Vec<str>,info:VideoInfo,camada:str="",cor:ExrCor=ExrCor {},
+    mix:str="",fonte_b:str="",pedido:bool=false,
+}
+@derive(std.Json)
+priv struct ChecklistMarca {id:str,estado:str}
+@derive(std.Json)
+priv struct ChecklistSalvo {arquivo:str="",marcas:Vec<ChecklistMarca>=[],aceitos:Vec<str>=[],nota:str=""}
+priv struct Checklist {
+    aberto:bool=false,medir:bool=false,rolagem:i32=0,editar:bool=false,surrogate:u16=0,
+    salvo:ChecklistSalvo=ChecklistSalvo {},path:str="",aviso:str="",qc:ChecklistQc=ChecklistQc {},
+    painel_linhas:Vec<ChecklistLinha>=[],painel_medidos:u64=0,
+}
+priv struct ChecklistRegra {id:str,nome:str,tipos:Vec<str>=[],exr:bool=false,diag:u64=0}
+@derive(std.Json)
+priv struct ChecklistLinha {id:str,nome:str,tipo:str,estado:str,detalhe:str="",quadro:Option<u64>=.None}
+@derive(std.Json)
+priv struct ChecklistResposta {
+    veredito:str,medidos:u64,total:u64,itens:Vec<ChecklistLinha>,nota:str,relatorio:Option<str>,
+}
+priv struct ChecklistPedido {
+    marcas:Vec<ChecklistMarca>=[],aceites:Vec<(str,bool)>=[],nota:Option<str>=.None,
+    zerar:bool=false,aberto:Option<bool>=.None,relatorio:Option<str>=.None,
+}
+
+priv fn checklist_auto()->Vec<ChecklistRegra> {
+    [
+        ChecklistRegra {id:"legivel",nome:"Todos os quadros abrem",tipos:["ilegivel"]},
+        ChecklistRegra {id:"nan",nome:"NaN e infinito",tipos:["nao_finito"],exr:true},
+        ChecklistRegra {id:"negativos",nome:"Negativos",tipos:["negativo"],exr:true},
+        ChecklistRegra {id:"acima",nome:"Nada acima de 30 (clipping)",tipos:["acima"],exr:true},
+        ChecklistRegra {id:"bbox",nome:"BBox dentro do formato",tipos:["bbox_fora"],exr:true},
+        ChecklistRegra {id:"bordas",nome:"Bordas sem pixel esticado",tipos:["borda_esticada"]},
+        ChecklistRegra {id:"quadros",nome:"Sem quadro preto, salto ou repetido",tipos:["preto","salto","repetido"]},
+        ChecklistRegra {id:"banding",nome:"Sem banding",tipos:["banding"]},
+        ChecklistRegra {id:"premult",nome:"Alpha premultiplicado",tipos:["premult"],exr:true},
+        ChecklistRegra {id:"pedido",nome:"Só mudou dentro da caixa do pedido",tipos:["fora_do_pedido"]},
+    ]
+}
+priv fn checklist_visuais()->Vec<ChecklistRegra> {
+    [
+        ChecklistRegra {id:"realces",nome:"Realces (exposição baixa)",diag:2},
+        ChecklistRegra {id:"pretos",nome:"Pretos (exposição alta)",diag:1},
+        ChecklistRegra {id:"saturacao",nome:"Saturação e spill",diag:3},
+        ChecklistRegra {id:"grao",nome:"Grão igual ao plate",diag:4},
+        ChecklistRegra {id:"mascaras",nome:"Máscaras de cor nos canais certos"},
+        ChecklistRegra {id:"referencia",nome:"Comparado com a referência"},
+        ChecklistRegra {id:"play",nome:"Ajustes funcionam em play"},
+    ]
+}
+priv fn checklist_contem(seq:Vec<str>,id:str)->bool {
+    for item in seq {if item==id {return true}}
+    false
+}
+priv fn checklist_estado(valor:str)->str {
+    match valor {"ok"=>"ok","problema"=>"problema","n/a"=>"n/a","na"=>"n/a","pendente"=>"pendente",_=>""}
+}
+priv fn checklist_veredito(linhas:Vec<ChecklistLinha>)->str {
+    let pendente=false
+    for linha in linhas {
+        if linha.estado=="problema" {return "COM PROBLEMAS"}
+        if linha.estado=="pendente" {pendente=true}
+    }
+    if pendente {"INCOMPLETO"} else {"APROVADO"}
+}
+priv fn checklist_opiniao(marcas:Vec<ChecklistMarca>,id:str)->str {
+    for m in marcas {
+        if m.id==id {
+            let estado=checklist_estado(m.estado)
+            return if estado.is_empty() {"pendente"} else {estado}
+        }
+    }
+    "pendente"
+}
+priv fn checklist_marca(mut salvo:ChecklistSalvo,id:str,estado:str) {
+    for i in 0..salvo.marcas.len() {
+        if salvo.marcas[i].id==id {salvo.marcas[i].estado=estado.clone();return}
+    }
+    salvo.marcas.push(ChecklistMarca {id:id.clone(),estado:estado.clone()})
+}
+priv fn checklist_aceite(mut salvo:ChecklistSalvo,id:str,aceitar:bool) {
+    for i in 0..salvo.aceitos.len() {
+        if salvo.aceitos[i]==id {
+            if !aceitar {let _=salvo.aceitos.remove(i) ?? ""}
+            return
+        }
+    }
+    if aceitar {salvo.aceitos.push(id.clone())}
+}
+priv fn checklist_falha(c:Checklist,id:str)->str {
+    if checklist_contem(c.salvo.aceitos,id) {"aceito"} else {"problema"}
+}
+
+priv fn checklist_chave(path:str)->str needs {Win} {
+    let normal=path.replace("/","\\")
+    let unidades=barra_utf16(normal)
+    let n=unidades.len().to_u32()
+    let _=Win.minusculas(mut unidades,n)
+    std.sys.utf16_slice_to_utf8(unidades.view_of()) ?? normal
+}
+priv fn checklist_arquivo(raiz:str,chave:str)->str {
+    let h:u64=14695981039346656037
+    for i in 0..chave.len() {
+        let passo=h^chave.byte(i).to_u64()
+        let baixo=passo&4294967295
+        // FNV-1a multiplies modulo 2^64. Blood checks integer overflow.
+        let parte=baixo*435
+        let alto=(passo>>32)*435+(baixo<<8)+(parte>>32)
+        h=((alto&4294967295)<<32)|(parte&4294967295)
+    }
+    std.path.join_in(.Windows,raiz,"$h.json")
+}
+priv fn checklist_raiz(prefs_path:str)->str {
+    if prefs_path.is_empty() {return ""}
+    let pai=std.path.parent_view_in(.Windows,prefs_path) ?? "."
+    "$pai\\checklist"
+}
+priv fn checklist_sincronizar(mut c:Checklist,arquivo:str,raiz:str) needs {Win,std.sys.Fs} {
+    let chave=checklist_chave(arquivo)
+    if c.salvo.arquivo==chave {return}
+    let aberto=c.aberto
+    let path=if raiz.is_empty() || chave.is_empty() {""} else {checklist_arquivo(raiz,chave)}
+    let salvo=ChecklistSalvo {arquivo:chave.clone()}
+    if !path.is_empty() {
+        if feedback_ler(path,1048576) is .Some(t) {
+            let lido=std.json.decode<ChecklistSalvo>(t) ?? ChecklistSalvo {}
+            if lido.arquivo==chave {salvo=move lido}
+        }
+    }
+    c=Checklist {aberto,medir:aberto,salvo:move salvo,path:move path}
+}
+priv fn checklist_gravar(path:str,salvo:ChecklistSalvo)->bool needs {std.sys.Fs} {
+    if path.is_empty() {return true}
+    let raiz=std.path.parent_view_in(.Windows,path) ?? "."
+    if !(std.sys.Fs.exists(raiz) ?? false) {let _=std.sys.Fs.create_dir(raiz) ?? ()}
+    try {std.sys.Fs.write_atomic(path,std.json.encode_pretty(salvo))?;true} catch {std.sys.IoError {..} => false}
+}
+priv fn checklist_ativar(mut s:Estado,aberto:bool) {
+    s.checklist.aberto=aberto
+    if aberto {
+        s.checklist.medir=true
+        s.leve=false
+        s.cinema=false
+    } else {s.checklist.editar=false}
+}
+
+priv fn checklist_contar(quadros:Vec<u64>,ini:u64,fim:u64)->u64 {
+    let distintos=Map.new<u64,bool>()
+    for q in quadros {if q>=ini && q<=fim {distintos.insert(q,true)}}
+    distintos.len()
+}
+priv fn checklist_linhas(s:Estado,f:ChecklistFonte,medidos:u64,fora:u64)->Vec<ChecklistLinha> {
+    let linhas:Vec<ChecklistLinha>=[]
+    let total=s.fim-s.ini+1
+    for regra in checklist_auto() {
+        if regra.exr && !video_is_exr(f.arquivo) || regra.id=="pedido" && !f.pedido {continue}
+        let cobertura=if regra.id=="pedido" {fora} else {medidos}
+        let primeiro=std.u64.MAX
+        let motivo=""
+        let achados=Map.new<u64,bool>()
+        for a in s.checklist.qc.alertas {
+            if a.quadro<s.ini || a.quadro>s.fim || !checklist_contem(regra.tipos,a.tipo) {continue}
+            achados.insert(a.quadro,true)
+            if a.quadro<primeiro {primeiro=a.quadro;motivo=a.motivo.clone()}
+        }
+        let n=achados.len()
+        let estado=if n>0 {checklist_falha(s.checklist,regra.id)} else if cobertura<total {"pendente"} else {"ok"}
+        let q:Option<u64>=if n>0 {.Some(fonte_numero(f.seq,primeiro))} else {.None}
+        let detalhe=if q is .Some(numero) {
+            let plural=if n==1 {""} else {"s"}
+            "$n quadro$plural · 1º no $numero: $motivo"
+        } else if cobertura<total {"medido $cobertura de $total quadros: toque o trecho"} else {"$total quadros medidos"}
+        linhas.push(ChecklistLinha {id:regra.id.clone(),nome:regra.nome.clone(),tipo:"medido",estado,detalhe,quadro:q})
+    }
+    for e in s.checklist.qc.entrega {
+        let id="entrega:${e.id}"
+        let estado=if e.ok {"ok"} else {checklist_falha(s.checklist,id)}
+        linhas.push(ChecklistLinha {id,nome:"Entrega: ${e.id}",tipo:"medido",estado,detalhe:e.detalhe.clone()})
+    }
+    for regra in checklist_visuais() {
+        let estado=checklist_opiniao(s.checklist.salvo.marcas,regra.id)
+        let detalhe=if regra.id=="referencia" && f.fonte_b.is_empty() {"Shift+soltar a referência"} else {""}
+        linhas.push(ChecklistLinha {id:regra.id.clone(),nome:regra.nome.clone(),tipo:"visual",estado,detalhe})
+    }
+    move linhas
+}
+
+priv fn checklist_pedido(args:std.json.Value,linhas:Vec<ChecklistLinha>)->Result<ChecklistPedido,str> {
+    if !(args is .Object {..}) {return .Err("checklist: informe um objeto")}
+    let p=ChecklistPedido {}
+    let marcar=json_campo(args,"marcar")
+    let aceitar=json_campo(args,"aceitar")
+    if marcar is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let id=keys.get(i)
+            let e=checklist_estado(values.get(i).as_str() ?? "")
+            if e.is_empty() {return .Err("marcar '$id': ok, problema, na ou pendente")}
+            let valido=for l in linhas {if l.id==id && l.tipo=="visual" {break true}} else {false}
+            if !valido {return .Err("marcar: '$id' não é check visual")}
+            p.marcas.push(ChecklistMarca {id:id.clone(),estado:e})
+        }
+    } else if !(marcar is .Null) {return .Err("marcar: informe um objeto")}
+    if aceitar is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let id=keys.get(i)
+            let valido=for l in linhas {if l.id==id && l.tipo=="medido" {break true}} else {false}
+            if !valido {return .Err("aceitar: '$id' não é check medido")}
+            let .Some(aceito)=values.get(i).as_bool() else {return .Err("aceitar '$id': true ou false")}
+            p.aceites.push((id.clone(),aceito))
+        }
+    } else if !(aceitar is .Null) {return .Err("aceitar: informe um objeto")}
+    let nota=json_campo(args,"nota")
+    if !(nota is .Null) {
+        let .Some(texto)=nota.as_str() else {return .Err("nota: informe texto")}
+        if texto.len()>65536 {return .Err("nota: limite de 64 KiB")}
+        p.nota=.Some(move texto)
+    }
+    let zerar=json_campo(args,"zerar")
+    if !(zerar is .Null) {
+        let .Some(limpar)=zerar.as_bool() else {return .Err("zerar: true ou false")}
+        p.zerar=limpar
+    }
+    let aberto=json_campo(args,"aberto")
+    if !(aberto is .Null) {
+        let .Some(exibir)=aberto.as_bool() else {return .Err("aberto: true ou false")}
+        p.aberto=.Some(exibir)
+    }
+    let rel=json_campo(args,"relatorio")
+    if rel.as_bool()==.Some(true) {p.relatorio=.Some("")}
+    else if rel is .Str {value} {
+        if !std.text.ascii_lower_str(value).ends_with(".md") || value.contains("\0") {return .Err("relatorio: informe um caminho .md")}
+        p.relatorio=.Some(value.clone())
+    } else if !(rel is .Null) && rel.as_bool()!=.Some(false) {return .Err("relatorio: true, false ou caminho .md")}
+    .Ok(move p)
+}
+priv fn checklist_persistir(mut c:Checklist,salvo:ChecklistSalvo)->bool needs {std.sys.Fs} {
+    if !checklist_gravar(c.path,salvo) {
+        c.aviso="Não foi possível salvar o checklist."
+        return false
+    }
+    c.salvo=salvo.clone()
+    c.aviso=""
+    true
+}
+
+priv fn checklist_folha(s:Estado,f:ChecklistFonte)->Vec<u8> needs {VideoWin} {
+    let w=f.info.w.to_u64()
+    let h=f.info.h.to_u64()
+    if f.info.w<=0 || f.info.h<=0 || w*h>67108864 {return []}
+    let n=std.num.min(12,s.fim-s.ini+1)
+    let colunas=std.num.min(n,4)
+    let linhas=(n+colunas-1)/colunas
+    let escala=std.num.min(1.0,480.0/std.num.max(w,h).to_f64())
+    let tw=std.num.max(1,(w.to_f64()*escala).to_u64())
+    let th=std.num.max(1,(h.to_f64()*escala).to_u64())
+    let fw=tw*colunas
+    let fh=th*linhas
+    let folha:Vec<u8>=Vec.filled(fw*fh*4,0)
+    let pixels:Vec<u8>=Vec.filled(w*h*4,0)
+    for i in 0..n {
+        let q=pacote_amostra(s.ini,s.fim,i,n)
+        if !pacote_decodificar(f.arquivo,f.seq,f.info,q,f.camada,s.stops,f.cor,f.mix,mut pixels) {return []}
+        let dx=(i%colunas)*tw
+        let dy=(i/colunas)*th
+        for y in 0..th {
+            for x in 0..tw {
+                let de=((y*h/th)*w+x*w/tw)*4
+                let ate=((dy+y)*fw+dx+x)*4
+                let _=std.slice.copy_from(mut folha[ate..ate+4],pixels[de..de+4])
+            }
+        }
+    }
+    png(folha,fw.to_i32(),fh.to_i32())
+}
+priv fn checklist_tabela(linhas:Vec<ChecklistLinha>,tipo:str)->str {
+    let t="| Check | Estado | Detalhe |\n|---|---|---|\n"
+    for l in linhas {
+        if l.tipo!=tipo {continue}
+        let estado=match l.estado {"ok"=>"OK","problema"=>"**NÃO OK**","aceito"=>"OK com ressalva",_=>l.estado.clone()}
+        let detalhe=l.detalhe.replace("|","/").replace("\r"," ").replace("\n"," ")
+        t="$t| ${l.nome} | $estado | $detalhe |\n"
+    }
+    move t
+}
+priv fn checklist_nome(arquivo:str)->str {
+    let base=foto_nome(arquivo)
+    let ponto=base.len()
+    while ponto>1 && base.byte(ponto-1)!='.' {ponto-=1}
+    let fim=if ponto>1 {ponto-1} else {base.len()}
+    let inicio=fim_numerico(base,fim)
+    let limite=if inicio>0 && inicio<fim && base.byte(inicio-1)=='.' {inicio-1} else {fim}
+    let v=versao_nome(base,true)
+    if v.is_empty() {return base[0..limite].clone()}
+    let comeco=limite-v.len()-1
+    let shot=comeco
+    while shot>0 && (base.byte(shot-1)=='-' || base.byte(shot-1)=='_' || base.byte(shot-1)=='.') {shot-=1}
+    let nome=base[0..shot]
+    let etiqueta=base[comeco..limite]
+    "${nome}_$etiqueta"
+}
+priv fn checklist_relatorio(mut s:Estado,f:ChecklistFonte,caminho:str)->Result<str,str>
+    needs {Win,PacoteWin,VideoWin,LinhagemWin,std.sys.Fs} {
+    if s.total==0 || f.arquivo.is_empty() {return .Err("nada aberto")}
+    let primeiro=if f.seq.is_empty() {f.arquivo.clone()} else {f.seq[s.ini].clone()}
+    let nome=checklist_nome(primeiro)
+    let path=if caminho.is_empty() {
+        let temporaria=pacote_temp()
+        if temporaria.is_empty() {return .Err("Pasta temporária indisponível")}
+        let pasta=std.path.join_in(.Windows,temporaria,"rolo_qc")
+        std.path.join_in(.Windows,pasta,"${nome}_qc.md")
+    } else {caminho_inteiro(caminho)}
+    let raiz=std.path.parent_view_in(.Windows,path) ?? "."
+    if !(std.sys.Fs.exists(raiz) ?? false) {
+        let _=std.sys.Fs.make_dir_all(raiz) ?? ()
+        if !(std.sys.Fs.exists(raiz) ?? false) {
+            return .Err("Não foi possível criar $raiz")
+        }
+    }
+    let titulo=foto_nome(path)
+    let stem=titulo[0..titulo.len()-3]
+    let nome_folha="${stem}_folha.png"
+    let folha="$raiz\\$nome_folha"
+    let png_bytes=checklist_folha(s,f)
+    let medidos=checklist_contar(s.checklist.qc.medidos,s.ini,s.fim)
+    let fora=checklist_contar(s.checklist.qc.fora,s.ini,s.fim)
+    let linhas=checklist_linhas(s,f,medidos,fora)
+    let veredito=checklist_veredito(linhas)
+    let qi=fonte_numero(f.seq,s.ini)
+    let qf=fonte_numero(f.seq,s.fim)
+    let n=s.fim-s.ini+1
+    let data=linhagem_data()
+    let md="# QC · $nome\n\n**Veredito: $veredito**\n\n- Arquivo: `$primeiro`\n- Quadros: $qi a $qf ($n quadros, $medidos medidos)\n- Formato: ${f.info.w}×${f.info.h}\n"
+    if !f.fonte_b.is_empty() {md="$md- Fonte B: `${f.fonte_b}`\n"}
+    md="$md- Gerado pelo Pulse em $data\n\n## Medidos no play\n\n${checklist_tabela(linhas,"medido")}\n## Conferidos no olho\n\n${checklist_tabela(linhas,"visual")}"
+    let nota=s.checklist.salvo.nota.trim()
+    if !nota.is_empty() {md="$md\n## Notas\n\n$nota\n"}
+    let tinha_folha=std.sys.Fs.exists(folha) ?? false
+    let folha_ok=if png_bytes.is_empty() {false} else {
+        try {std.sys.Fs.write_atomic_os(std.path.OsPath.from_str(folha),png_bytes)?;true} catch {std.sys.IoError {..} => false}
+    }
+    if folha_ok {md="$md\n## Folha de contato\n\n![folha](<$nome_folha>)\n"}
+    let gravou=try {std.sys.Fs.write_atomic(path,md)?;true} catch {std.sys.IoError {..} => false}
+    if !gravou {
+        if folha_ok && !tinha_folha {let _=std.sys.Fs.remove_os(std.path.OsPath.from_str(folha)) ?? ()}
+        return .Err("Não foi possível gravar $path")
+    }
+    s.checklist.aviso="Relatório: $path"
+    .Ok(move path)
+}
+priv fn checklist_mcp(mut s:Estado,args:std.json.Value,fonte:ChecklistFonte)->Result<str,str>
+    needs {Win,PacoteWin,VideoWin,LinhagemWin,std.sys.Fs} {
+    if s.total==0 || fonte.arquivo.is_empty() {return .Err("nada aberto")}
+    let medidos=checklist_contar(s.checklist.qc.medidos,s.ini,s.fim)
+    let fora=checklist_contar(s.checklist.qc.fora,s.ini,s.fim)
+    let linhas=checklist_linhas(s,fonte,medidos,fora)
+    let p=match checklist_pedido(args,linhas) {.Ok(p)=>p,.Err(e)=>{return .Err(move e)}}
+    let salvo=s.checklist.salvo.clone()
+    if p.zerar {salvo.marcas.clear();salvo.aceitos.clear();salvo.nota=""}
+    for m in p.marcas {checklist_marca(mut salvo,m.id,m.estado)}
+    for (id,aceito) in p.aceites {checklist_aceite(mut salvo,id,aceito)}
+    if p.nota is .Some(n) {salvo.nota=n.clone()}
+    if p.zerar || !p.marcas.is_empty() || !p.aceites.is_empty() || p.nota is .Some(_) {
+        if !checklist_persistir(mut s.checklist,salvo) {return .Err(s.checklist.aviso.clone())}
+    }
+    s.leve=false
+    s.checklist.medir=true
+    if p.aberto is .Some(aberto) {checklist_ativar(mut s,aberto)}
+    let relatorio:Option<str>=.None
+    if p.relatorio is .Some(path) {
+        match checklist_relatorio(mut s,fonte,path) {
+            .Ok(e)=>{relatorio=.Some(move e)},
+            .Err(e)=>{return .Err(move e)},
+        }
+    }
+    let itens=checklist_linhas(s,fonte,medidos,fora)
+    .Ok(std.json.encode_pretty(ChecklistResposta {
+        veredito:checklist_veredito(itens),medidos,total:s.fim-s.ini+1,
+        itens:move itens,nota:s.checklist.salvo.nota.clone(),relatorio:move relatorio,
+    }))
+}
+
+priv fn checklist_area(a:RetVisor,aberto:bool)->RetVisor {
+    let w=if aberto {std.num.min(348,a.w/2)} else {0}
+    RetVisor {x:a.x+a.w-w,y:a.y,w,h:a.h}
+}
+priv fn checklist_rolagem(c:Checklist,r:RetVisor)->i32 {
+    std.num.max(0,36*c.painel_linhas.len().to_i32()+36-std.num.max(0,r.h-192))
+}
+priv fn checklist_linha_y(r:RetVisor,i:i32,visuais:bool,rolagem:i32)->i32 {
+    r.y+80+36*i+(if visuais {18} else {0})-rolagem
+}
+priv fn checklist_atualizar(mut s:Estado,f:ChecklistFonte) {
+    let n=checklist_contar(s.checklist.qc.medidos,s.ini,s.fim)
+    let fora=checklist_contar(s.checklist.qc.fora,s.ini,s.fim)
+    let linhas=checklist_linhas(s,f,n,fora)
+    s.checklist.painel_medidos=n
+    s.checklist.painel_linhas=move linhas
+}
+priv fn checklist_cor(estado:str)->u32 {
+    match estado {"ok" => 0x85bc83,"problema" => 0x6666ef,"aceito" => BARRA_AMBAR,_=>BARRA_FRACO}
+}
+priv fn checklist_botao(dc:u64,x:i32,y:i32,w:i32,texto:str,ativo:bool) needs {BarraWin} {
+    barra_ret(dc,if ativo {BARRA_ATIVO} else {BARRA_LINHA},x,y+2,w-2,18)
+    barra_texto(dc,texto,if ativo {BARRA_FORTE} else {BARRA_FRACO},x,y,w-2,22,1)
+}
+priv fn checklist_pintar(dc:u64,r:RetVisor,c:Checklist,total:u64) needs {Win,BarraWin} {
+    if r.w==0 || r.h<204 {return}
+    let antes=BarraWin.salvar(dc)
+    let fonte=barra_fonte("Segoe UI",13)
+    if fonte!=0 {let _=BarraWin.selecionar(dc,fonte)}
+    let _=BarraWin.fundo(dc,1)
+    barra_ret(dc,BARRA_MOLDURA,r.x,r.y,r.w,r.h)
+    barra_ret(dc,BARRA_ATIVO,r.x,r.y,1,r.h)
+    barra_texto(dc,"CHECKLIST DE QC",BARRA_FORTE,r.x+10,r.y+3,r.w-20,22,0)
+    barra_texto(dc,"0",BARRA_FRACO,r.x+10,r.y+3,r.w-20,22,2)
+    let v=checklist_veredito(c.painel_linhas)
+    let cor=match v {"APROVADO"=>checklist_cor("ok"),"COM PROBLEMAS"=>checklist_cor("problema"),_=>BARRA_AMBAR}
+    barra_texto(dc,v,cor,r.x+10,r.y+26,r.w-20,20,0)
+    barra_texto(dc,"${c.painel_medidos} de $total quadros medidos",BARRA_FRACO,r.x+10,r.y+47,r.w-123,21,0)
+    if c.painel_medidos<total {checklist_botao(dc,r.x+r.w-105,r.y+47,96,"Tocar o trecho",false)}
+    let lista=BarraWin.salvar(dc)
+    let rolagem=std.num.min(c.rolagem,checklist_rolagem(c,r))
+    let rodape=r.y+r.h-112
+    let direita=r.x+r.w-8
+    let acao=direita-87
+    Win.limitar(dc,r.x+2,r.y+63,r.x+r.w,rodape)
+    barra_texto(dc,"MEDIDOS NO PLAY",BARRA_FRACO,r.x+10,r.y+64-rolagem,r.w-20,16,0)
+    let grupo=false
+    for i in 0..c.painel_linhas.len() {
+        let l=c.painel_linhas[i]
+        let visual=l.tipo=="visual"
+        let y=checklist_linha_y(r,i.to_i32(),visual,rolagem)
+        if visual && !grupo {
+            barra_texto(dc,"NO OLHO",BARRA_FRACO,r.x+10,y-18,r.w-20,18,0)
+            grupo=true
+        }
+        if y+36<r.y+63 || y>=rodape {continue}
+        let medida=if visual {acao} else if l.estado=="problema" || l.estado=="aceito" {direita-55} else {direita}
+        barra_ret(dc,checklist_cor(l.estado),r.x+10,y+8,6,6)
+        barra_texto(dc,l.nome,BARRA_TEXTO,r.x+21,y,medida-r.x-26,21,0x8000)
+        barra_texto(dc,l.detalhe,BARRA_FRACO,r.x+21,y+18,direita-r.x-21,15,0x8000)
+        if visual {
+            checklist_botao(dc,acao,y,27,"ok",l.estado=="ok")
+            checklist_botao(dc,acao+27,y,27,"×",l.estado=="problema")
+            checklist_botao(dc,acao+54,y,33,"n/a",l.estado=="n/a")
+        } else if l.estado=="problema" || l.estado=="aceito" {
+            checklist_botao(dc,direita-55,y,55,"aceito",l.estado=="aceito")
+        }
+    }
+    let _=BarraWin.restaurar(dc,lista)
+    barra_texto(dc,"NOTAS",BARRA_FRACO,r.x+10,rodape,r.w-20,18,0)
+    barra_ret(dc,if c.editar {BARRA_ATIVO} else {BARRA_LINHA},r.x+8,rodape+19,r.w-16,43)
+    checklist_nota_pintar(dc,r,rodape,c)
+    checklist_botao(dc,r.x+8,rodape+66,112,"Gravar relatório",false)
+    barra_texto(dc,c.aviso,BARRA_AMBAR,r.x+8,rodape+88,r.w-16,20,0x8000)
+    let _=BarraWin.restaurar(dc,antes)
+    if fonte!=0 {let _=BarraWin.apagar(fonte)}
+}
+priv fn checklist_nota_pintar(dc:u64,r:RetVisor,rodape:i32,c:Checklist) needs {BarraWin} {
+    let partes=c.salvo.nota.split("\n")
+    let base=if c.editar && partes.len()>2 {partes.len()-2} else {0}
+    for i in base..std.num.min(base+2,partes.len()) {
+        let t=if c.editar && i+1==partes.len() {"${partes[i]}|"} else {partes[i].clone()}
+        barra_texto(dc,t,BARRA_TEXTO,r.x+13,rodape+22+(i-base).to_i32()*18,r.w-26,18,0x8000)
+    }
+}
+priv fn checklist_clique(mut s:Estado,f:ChecklistFonte,r:RetVisor,x:i32,y:i32)->bool
+    needs {Win,PacoteWin,VideoWin,LinhagemWin,std.sys.Fs} {
+    let rodape=r.y+r.h-112
+    let rel=y-rodape
+    if r.h<204 {return false}
+    s.checklist.editar=rel>=19 && rel<62
+    if s.checklist.editar {return true}
+    if rel>=66 && rel<88 && x<r.x+120 {
+        if checklist_relatorio(mut s,f,"") is .Err(e) {s.checklist.aviso=e.clone()}
+        return true
+    }
+    if y>=r.y+47 && y<r.y+69 && x>=r.x+r.w-105 && s.checklist.painel_medidos<s.fim-s.ini+1 {
+        s.quadro=s.ini
+        s.tocando=true
+        return true
+    }
+    if y<r.y+68 || y>=rodape {return true}
+    let rolagem=std.num.min(s.checklist.rolagem,checklist_rolagem(s.checklist,r))
+    let direita=r.x+r.w-8
+    for i in 0..s.checklist.painel_linhas.len() {
+        let l=s.checklist.painel_linhas[i]
+        let visual=l.tipo=="visual"
+        let topo=checklist_linha_y(r,i.to_i32(),visual,rolagem)
+        if y<topo || y>=topo+36 {continue}
+        let salvo=s.checklist.salvo.clone()
+        if y<topo+22 && visual && x>=direita-87 && x<direita {
+            let e=if x<direita-60 {"ok"} else if x<direita-33 {"problema"} else {"n/a"}
+            checklist_marca(mut salvo,l.id,if l.estado==e {"pendente"} else {e})
+            let _=checklist_persistir(mut s.checklist,salvo)
+        } else if y<topo+22 && !visual && x>=direita-55 && x<direita && (l.estado=="problema" || l.estado=="aceito") {
+            checklist_aceite(mut salvo,l.id,l.estado=="problema")
+            let _=checklist_persistir(mut s.checklist,salvo)
+        } else if l.quadro is .Some(numero) {
+            s.quadro=fonte_indice(f.seq,s.total,numero)
+            s.tocando=false
+        } else if visual {
+            for v in checklist_visuais() {
+                if v.id==l.id && v.diag!=0 {s.diag=if s.diag==v.diag {0} else {v.diag};break}
+            }
+        }
+        return true
+    }
+    true
+}
+priv fn checklist_digitar(mut c:Checklist,letra:u16) needs {std.sys.Fs} {
+    let salvo=c.salvo.clone()
+    let nota=salvo.nota
+    if letra>=55296 && letra<=56319 {c.surrogate=letra;return}
+    let novas:Vec<u16>=if letra>=56320 && letra<=57343 {[c.surrogate,letra]} else {[letra]}
+    c.surrogate=0
+    if letra==8 {
+        if nota.is_empty() {return}
+        let i=nota.len()-1
+        while nota.byte(i)&192==128 {i-=1}
+        salvo.nota=nota[0..i].clone()
+    } else {
+        if letra<32 && letra!=13 {return}
+        let t=if letra==13 {"\n"} else {std.sys.utf16_slice_to_utf8(novas.view_of()) ?? return}
+        if nota.len()+t.len()>65536 {return}
+        salvo.nota="$nota$t"
+    }
+    let _=checklist_persistir(mut c,salvo)
+}
+
+test "Checklist: respeita in/out, deduplica alertas e mostra o número EXR" {
+    let s=novo()
+    s.total=5
+    s.ini=1
+    s.fim=3
+    s.checklist.qc=ChecklistQc {
+        medidos:[0,1,1,3,4],fora:[1,2,3],
+        alertas:[
+            ChecklistAlerta {quadro:4,tipo:"nao_finito",motivo:"fora do trecho"},
+            ChecklistAlerta {quadro:3,tipo:"salto",motivo:"salto"},
+            ChecklistAlerta {quadro:1,tipo:"repetido",motivo:"congelado"},
+            ChecklistAlerta {quadro:1,tipo:"preto",motivo:"preto"},
+        ],
+        entrega:[ChecklistEntrega {id:"fps",ok:false,detalhe:"23,976 é diferente de 24"}],
+    }
+    let f=ChecklistFonte {arquivo:"comp.1001.exr",seq:["comp.1001.exr","comp.1003.exr","comp.1004.exr","comp.1006.exr","comp.1008.exr"],info:video_empty(),pedido:true}
+    let n=checklist_contar(s.checklist.qc.medidos,s.ini,s.fim)
+    assert n==2
+    let linhas=checklist_linhas(s,f,n,3)
+    assert linhas.len()==18
+    assert linhas[1].id=="nan" && linhas[1].estado=="pendente"
+    assert linhas[6].id=="quadros" && linhas[6].estado=="problema"
+    assert linhas[6].quadro==.Some(1003) && linhas[6].detalhe=="2 quadros · 1º no 1003: congelado"
+    assert linhas[9].id=="pedido" && linhas[9].estado=="ok"
+    assert linhas[10].id=="entrega:fps" && linhas[10].estado=="problema"
+    assert checklist_veredito(linhas)=="COM PROBLEMAS"
+}
+
+test "Checklist: pedido inteiro é validado, estados e cobertura têm o contrato Rust" {
+    let s=novo()
+    s.total=1
+    let f=ChecklistFonte {arquivo:"versao.mp4",seq:[],info:video_empty()}
+    let linhas=checklist_linhas(s,f,0,0)
+    assert linhas.len()==11 && linhas[0].id=="legivel"
+    assert checklist_veredito(linhas)=="INCOMPLETO"
+    let invalido=std.json.Value.parse("{\"marcar\":{\"realces\":\"ok\"},\"aceitar\":{\"nan\":true}}")?
+    assert checklist_pedido(invalido,linhas) is .Err(_)
+    let errado=std.json.Value.parse("{\"marcar\":{\"pretos\":\"aceito\"}}")?
+    assert checklist_pedido(errado,linhas) is .Err(_)
+    let certo=std.json.Value.parse("{\"marcar\":{\"realces\":\"ok\",\"grao\":\"na\"},\"aceitar\":{\"bordas\":true},\"aberto\":true}")?
+    let .Ok(p)=checklist_pedido(certo,linhas) else {assert false;return}
+    assert p.marcas.len()==2 && p.marcas[1].estado=="n/a" && p.aceites[0].1 && p.aberto==.Some(true)
+    for l in linhas {checklist_marca(mut s.checklist.salvo,l.id,"ok")}
+    assert checklist_veredito(checklist_linhas(s,f,1,0))=="APROVADO"
+}
+
+test "Checklist: clique, nota Unicode e releitura ficam na versão certa" {
+    provide {std.sys.Host} {
+        provide {Win,PacoteWin,VideoWin,LinhagemWin} {
+            let raiz=pacote_pasta(pacote_temp())
+            assert !raiz.is_empty()
+            defer {let _=PacoteWin.retirar(std.sys.utf8_to_utf16_nul(raiz))}
+            let s=novo()
+            s.total=3
+            s.fim=2
+            s.leve=true
+            let v1="G:/Fixture/Composição v001.mp4"
+            let v2="G:/Fixture/Composição v002.mp4"
+            checklist_sincronizar(mut s.checklist,v1,raiz)
+            checklist_ativar(mut s,true)
+            assert s.checklist.aberto && s.checklist.medir && !s.leve
+            let path=s.checklist.path.clone()
+            defer {let _=std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) ?? ()}
+            let f=ChecklistFonte {arquivo:v1,seq:[],info:video_empty()}
+            checklist_atualizar(mut s,f)
+            let r=checklist_area(RetVisor {x:0,y:0,w:1280,h:700},true)
+            let y=checklist_linha_y(r,4,true,0)+6
+            let _=checklist_clique(mut s,f,r,r.x+r.w-90,y)
+            assert checklist_opiniao(s.checklist.salvo.marcas,"realces")=="ok"
+            checklist_digitar(mut s.checklist,233)
+            checklist_digitar(mut s.checklist,55357)
+            checklist_digitar(mut s.checklist,56832)
+            assert s.checklist.salvo.nota=="é😀"
+            checklist_digitar(mut s.checklist,8)
+            assert s.checklist.salvo.nota=="é"
+            checklist_sincronizar(mut s.checklist,v2,raiz)
+            assert s.checklist.path!=path && s.checklist.salvo.nota.is_empty() && s.checklist.aberto
+            checklist_sincronizar(mut s.checklist,"g:\\FIXTURE\\COMPOSIÇÃO V001.MP4",raiz)
+            assert s.checklist.path==path && s.checklist.salvo.nota=="é"
+            assert checklist_opiniao(s.checklist.salvo.marcas,"realces")=="ok"
+            s.quadro=2
+            checklist_atualizar(mut s,f)
+            let _=checklist_clique(mut s,f,r,r.x+r.w-60,r.y+49)
+            assert s.tocando && s.quadro==0
+        }
+    }
+}

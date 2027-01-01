@@ -1,0 +1,280 @@
+namespace motor
+
+priv const FS_CORTINA:u64 = 1
+priv const FS_LADO:u64 = 2
+priv const FS_DIFERENCA:u64 = 3
+priv const FS_SO_B:u64 = 4
+
+priv struct SlotQuadro { exr:bool=false, cor_pronta:bool=false, pixels:Vec<u8>, nome:str, quadro:u64, w:i32, h:i32 }
+priv struct FrameStore { slots:Vec<SlotQuadro>, ativo:u64, modo:u64, cortina:f64 }
+
+priv fn fs_novo()->FrameStore {
+    let slots:Vec<SlotQuadro> = []
+    for i in 0..4 {slots.push(SlotQuadro {pixels:[],nome:"",quadro:0,w:0,h:0})}
+    FrameStore {slots:move slots,ativo:0,modo:FS_CORTINA,cortina:0.5}
+}
+
+priv fn fs_tem_quadros(fs:FrameStore)->bool {
+    for slot in fs.slots {
+        if !slot.pixels.is_empty() {return true}
+    }
+    false
+}
+
+priv fn fs_limpar(mut fs:FrameStore) {
+    let vazio=fs_novo()
+    fs.slots=move vazio.slots
+    fs.ativo=0
+}
+
+priv fn fs_salvar(mut fs:FrameStore,slot:u64,pixels:[u8],nome:str,quadro:u64,w:i32,h:i32)->bool {
+    if slot == 0 || slot > 4 || !cor_tamanho(pixels,w,h) {return false}
+    let copia = Vec.with_capacity_u8(pixels.len())
+    copia.push_bytes(pixels)
+    fs.slots[slot-1] = SlotQuadro {pixels:move copia,nome:nome.clone(),quadro,w,h}
+    true
+}
+
+priv fn fs_alternar(mut fs:FrameStore,slot:u64)->bool {
+    if slot == 0 || slot > 4 || fs.slots[slot-1].pixels.is_empty() {return false}
+    fs.ativo = if fs.ativo == slot {0} else {slot}
+    true
+}
+
+priv fn fs_tecla_c(mut fs:FrameStore,shift:bool) {
+    if fs.ativo == 0 {
+        for slot in 1..5 {
+            if fs_alternar(mut fs,slot) {return}
+        }
+    } else if shift {
+        fs.modo = (fs.modo % FS_SO_B) + 1
+    } else {
+        fs.ativo = 0
+    }
+}
+
+priv fn fs_modo(fs:FrameStore,comparacao:u64)->u64 {
+    if comparacao > 0 || fs.ativo == 0 {0} else {fs.modo}
+}
+
+// Keep the source dimensions and straight alpha; viewer zoom and A/B overlays are excluded.
+priv fn quadro_cor(pixels:[u8],w:i32,h:i32,s:Estado,exr:bool,pronta:bool)->Vec<u8> {
+    if !cor_tamanho(pixels,w,h) {return []}
+    let copia = Vec.with_capacity_u8(pixels.len())
+    copia.push_bytes(pixels)
+    colorir_quadro(mut copia,w,h,if pronta {0} else {s.canal},if exr || pronta {0.0} else {s.stops},s.diag)
+    copia
+}
+
+// BITMAPINFOHEADER and bottom-up BGRA, the CF_DIB clipboard format.
+priv fn quadro_dib(bgra:[u8],w:i32,h:i32)->Vec<u8> {
+    if !cor_tamanho(bgra,w,h) || bgra.len() > std.u32.MAX.to_u64() {return []}
+    let dib = Vec.filled<u8>(bgra.len()+40,0)
+    cor_le(mut dib,0,40,4)
+    cor_le(mut dib,4,w.to_u32(),4)
+    cor_le(mut dib,8,h.to_u32(),4)
+    cor_le(mut dib,12,1,2)
+    cor_le(mut dib,14,32,2)
+    cor_le(mut dib,20,bgra.len().to_u32(),4)
+    let passo = w.to_u64()*4
+    let linhas = h.to_u64()
+    for y in 0..linhas {
+        let destino = 40+y*passo
+        let origem = (linhas-y-1)*passo
+        let _ = std.slice.copy_from(mut dib[destino..destino+passo],bgra[origem..origem+passo])
+    }
+    dib
+}
+
+@repr(C)
+priv struct QuadroSalvarWin {
+    tamanho:u32 = 152
+    janela:u64
+    instancia:u64 = 0
+    filtro:u64
+    filtro_custom:u64 = 0
+    limite_filtro:u32 = 0
+    indice_filtro:u32 = 1
+    arquivo:u64
+    limite_arquivo:u32
+    nome:u64 = 0
+    limite_nome:u32 = 0
+    pasta:u64 = 0
+    titulo:u64 = 0
+    flags:u32 = 0x0008080e
+    inicio_nome:u16 = 0
+    inicio_extensao:u16 = 0
+    extensao:u64
+    contexto:u64 = 0
+    gancho:u64 = 0
+    modelo:u64 = 0
+    reservado:u64 = 0
+    reservado32:u32 = 0
+    flags_ext:u32 = 0
+}
+
+priv extern service QuadroWin {
+    fn abrir(j:u64)->i32 = "OpenClipboard";
+    fn limpar()->i32 = "EmptyClipboard";
+    fn fechar()->i32 = "CloseClipboard";
+    fn formato(@ptr nome:[u16])->u32 = "RegisterClipboardFormatW";
+    fn dados(formato:u32,handle:u64)->u64 = "SetClipboardData";
+    fn alocar(flags:u32,n:u64)->u64 = "GlobalAlloc";
+    fn travar(handle:u64)->u64 = "GlobalLock";
+    fn destravar(handle:u64)->i32 = "GlobalUnlock";
+    fn liberar(handle:u64)->u64 = "GlobalFree";
+    fn copiar(destino:u64,@ptr origem:[u8],n:u64)->u64 = "memcpy";
+    fn copiar_wide(destino:u64,@ptr origem:[u16],n:u64)->u64 = "memcpy";
+    fn ler_wide(@ptr mut destino:[u16],origem:u64,n:u64)->u64 = "memcpy";
+    fn escolher(mut dados:QuadroSalvarWin)->i32 = "GetSaveFileNameW";
+    fn erro_dialogo()->u32 = "CommDlgExtendedError";
+}
+
+priv fn quadro_clipboard_bytes(bytes:[u8])->u64 needs {QuadroWin} {
+    let handle = QuadroWin.alocar(2,bytes.len())
+    if handle == 0 {return 0}
+    let ptr = QuadroWin.travar(handle)
+    if ptr == 0 {QuadroWin.liberar(handle); return 0}
+    QuadroWin.copiar(ptr,bytes,bytes.len())
+    QuadroWin.destravar(handle)
+    handle
+}
+
+priv fn quadro_copiar(j:u64,pixels:[u8],w:i32,h:i32)->bool needs {QuadroWin} {
+    let dib = quadro_dib(pixels,w,h)
+    let png = png_rgba(pixels,w,h)
+    if dib.is_empty() || png.is_empty() {return false}
+    let nome:Vec<u16> = [80,78,71,0]
+    let formato = QuadroWin.formato(nome)
+    if formato == 0 {return false}
+    let hdib = quadro_clipboard_bytes(dib)
+    if hdib == 0 {return false}
+    let hpng = quadro_clipboard_bytes(png)
+    if hpng == 0 {QuadroWin.liberar(hdib); return false}
+    let copiou_dib = false
+    let copiou_png = false
+    if QuadroWin.abrir(j) != 0 {
+        if QuadroWin.limpar() != 0 {
+            copiou_dib = QuadroWin.dados(8,hdib) != 0
+            copiou_png = QuadroWin.dados(formato,hpng) != 0
+        }
+        QuadroWin.fechar()
+    }
+    if !copiou_dib {QuadroWin.liberar(hdib)}
+    if !copiou_png {QuadroWin.liberar(hpng)}
+    copiou_dib || copiou_png
+}
+
+priv fn quadro_wide_fixo(units:[u16],capacidade:u64)->u64 needs {QuadroWin} {
+    let ptr = QuadroWin.alocar(0x0040,capacidade*2)
+    if ptr != 0 {QuadroWin.copiar_wide(ptr,units,units.len()*2)}
+    ptr
+}
+
+priv fn quadro_destino(j:u64,q:u64)->Option<str> needs {QuadroWin} {
+    let nome = std.sys.utf8_to_utf16_nul("quadro-${q}.png")
+    let arquivo = quadro_wide_fixo(nome,32768)
+    if arquivo == 0 {return .Some("")}
+    defer QuadroWin.liberar(arquivo)
+    let png:Vec<u16> = [112,110,103,0]
+    let filtro:Vec<u16> = [80,78,71,0,42,46,112,110,103,0,0]
+    let extensao = quadro_wide_fixo(png,png.len())
+    if extensao == 0 {return .Some("")}
+    defer QuadroWin.liberar(extensao)
+    let filtros = quadro_wide_fixo(filtro,filtro.len())
+    if filtros == 0 {return .Some("")}
+    defer QuadroWin.liberar(filtros)
+    let janela = QuadroSalvarWin {janela:j,filtro:filtros,arquivo,limite_arquivo:32768,extensao}
+    if QuadroWin.escolher(mut janela) == 0 {
+        return if QuadroWin.erro_dialogo() == 0 {.None} else {.Some("")}
+    }
+    let caminho = Vec.filled<u16>(32768,0)
+    QuadroWin.ler_wide(mut caminho,arquivo,65536)
+    let fim:u64 = 0
+    while fim < caminho.len() && caminho[fim] != 0 {fim += 1}
+    .Some(std.sys.utf16_slice_to_utf8(caminho[0..fim]) ?? "")
+}
+
+priv fn quadro_salvar_png(j:u64,pixels:[u8],q:u64,w:i32,h:i32)->str needs {QuadroWin,std.sys.Fs} {
+    if pixels.is_empty() {return "Sem quadro para salvar"}
+    let .Some(destino) = quadro_destino(j,q) else {return ""}
+    if destino.is_empty() {return "Falha ao escolher o destino do PNG"}
+    let png = png_rgba(pixels,w,h)
+    if png.is_empty() {return "Falha ao codificar o PNG"}
+    try {
+        std.sys.Fs.write(destino,png)?
+        "Quadro ${q} salvo"
+    } catch {std.sys.IoError { .. } => "Falha ao salvar o PNG"}
+}
+
+test "Frame Store guarda quatro quadros independentes e alterna o slot ativo" {
+    let fs = fs_novo()
+    let pix:Vec<u8> = [2,3,4,5]
+    assert !fs_alternar(mut fs,1) && !fs_alternar(mut fs,5)
+    assert !fs_salvar(mut fs,0,pix,"",1,1,1)
+    assert !fs_salvar(mut fs,1,pix,"",1,2,1)
+    for n in 1..5 {
+        pix[0] = n.to_u8()
+        assert fs_salvar(mut fs,n,pix,"imagem",n+1000,1,1)
+    }
+    pix[0] = 0
+    for n in 1..5 {
+        assert fs.slots[n-1].pixels[0] == n.to_u8()
+        assert fs.slots[n-1].quadro == n+1000
+        assert fs_alternar(mut fs,n) && fs.ativo == n
+        assert fs_alternar(mut fs,n) && fs.ativo == 0
+    }
+    fs_tecla_c(mut fs,false)
+    assert fs.ativo == 1 && fs_modo(fs,0) == FS_CORTINA && fs_modo(fs,1) == 0
+    fs_tecla_c(mut fs,true)
+    assert fs_modo(fs,0) == FS_LADO
+    fs_tecla_c(mut fs,true)
+    assert fs_modo(fs,0) == FS_DIFERENCA
+    fs_tecla_c(mut fs,true)
+    assert fs_modo(fs,0) == FS_SO_B
+    fs_tecla_c(mut fs,true)
+    assert fs_modo(fs,0) == FS_CORTINA
+    fs_tecla_c(mut fs,false)
+    assert fs.ativo == 0
+}
+
+test "CF_DIB conserva BGRA em linhas invertidas" {
+    let pix:Vec<u8> = [0,0,255,127, 255,0,0,63]
+    let dib = quadro_dib(pix,1,2)
+    assert dib.len() == 48 && dib[0] == 40 && dib[4] == 1 && dib[8] == 2
+    assert dib[12] == 1 && dib[14] == 32 && dib[20] == 8
+    assert dib[40..48] == [255,0,0,63,0,0,255,127]
+}
+
+test "PNG do quadro conserva canais e alpha" {
+    let pix:Vec<u8> = [0,0,255,127, 255,0,0,63]
+    let png = png_rgba(pix,1,2)
+    assert png[25] == 6
+    assert png[48..58] == [0,255,0,0,127,0,0,0,255,63]
+    assert png_rgba(pix,3,2).is_empty()
+}
+
+test "RGBA atravessa blocos DEFLATE sem trocar canais" {
+    let pix = Vec.filled<u8>(16384*4,0)
+    pix[65532] = 11
+    pix[65533] = 22
+    pix[65534] = 33
+    pix[65535] = 44
+    let png = png_rgba(pix,16384,1)
+    let limite:u64 = 48+65535
+    assert png[limite-2..limite] == [33,22]
+    assert png[limite..limite+5] == [1,2,0,253,255]
+    assert png[limite+5..limite+7] == [11,44]
+}
+
+test "Limpar Frame Store esvazia os slots sem mudar modo e cortina" {
+    let fs=fs_novo()
+    assert !fs_tem_quadros(fs)
+    assert fs_salvar(mut fs,4,[20,30,40,255],"teste",1,1,1)
+    assert fs_alternar(mut fs,4)
+    fs.modo=FS_LADO
+    fs.cortina=0.25
+    fs_limpar(mut fs)
+    assert !fs_tem_quadros(fs) && fs.ativo==0 && fs.slots.len()==4
+    assert fs.modo==FS_LADO && fs.cortina==0.25
+}

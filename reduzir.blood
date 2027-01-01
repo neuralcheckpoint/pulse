@@ -1,0 +1,43 @@
+namespace motor
+
+// Centros de pixel, sem deslocar a borda. Somente redução em ambos os eixos.
+priv fn eixo(orig:u64,dest:u64)->Vec<u64> {
+    let t = Vec.with_capacity<u64>(dest)
+    for pos in 0..dest {
+        let q = (((pos*2+1)*orig-dest)*128+dest/2)/dest
+        t.push(q)
+    }
+    t
+}
+
+priv fn interpolar(p:[u8],a:u64,b:u64,x:u32,y:u32)->u8 {
+    let u = p[a].to_u32()*(256-x)+p[a+4].to_u32()*x
+    let v = p[b].to_u32()*(256-x)+p[b+4].to_u32()*x
+    ((u*(256-y)+v*y+32768)>>16).to_u8()
+}
+
+priv fn reduzir(p:[u8],sw:u64,sh:u64,w:u64,h:u64)->Vec<u8> {
+    let xs = eixo(sw,w)
+    let ys = eixo(sh,h)
+    let out:Vec<u8> = Vec.filled(4*w*h,255)
+    for y in 0..h {
+        let iy = (ys[y]>>8)*sw
+        let fy = (ys[y]&255).to_u32()
+        for x in 0..w {
+            let ix = xs[x]>>8
+            let fx = (xs[x]&255).to_u32()
+            let a = (iy+ix)*4
+            let b = a+4*sw
+            let t = (y*w+x)*4
+            out[t] = interpolar(p,a,b,fx,fy)
+            out[t+1] = interpolar(p,a+1,b+1,fx,fy)
+            out[t+2] = interpolar(p,a+2,b+2,fx,fy)
+        }
+    }
+    out
+}
+test "media 2x2" {
+    let p:Vec<u8> = [0,0,10,255, 20,10,10,255, 40,30,10,255, 60,40,10,255]
+    let q = reduzir(p,2,2,1,1)
+    assert q[0]==30 && q[1]==20 && q[2]==10
+}

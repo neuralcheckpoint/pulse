@@ -1,0 +1,78 @@
+namespace motor
+
+@derive(Copy)
+priv struct GeometriaPrefs {x:i32=80,y:i32=60,w:i32=1280,h:i32=800}
+
+priv fn prefs_par_janela(valor:Option<Vec<f64>>)->Option<(f64,f64)> {
+    let .Some(par) = valor else {return .None}
+    if par.len()!=2 {return .None}
+    let x=par[0]
+    let y=par[1]
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || std.f64.abs(x)>1000000.0 || std.f64.abs(y)>1000000.0 {return .None}
+    .Some((x,y))
+}
+
+priv fn prefs_geometria(p:Preferencias)->(GeometriaPrefs,bool) {
+    let g=GeometriaPrefs {}
+    if prefs_par_janela(p.janela_tam) is .Some((w,h)) && w>=640.0 && h>=400.0 {
+        g.w=std.f64.round(w).to_i32()
+        g.h=std.f64.round(h).to_i32()
+    }
+    if prefs_par_janela(p.janela_pos) is .Some((x,y)) {
+        g.x=std.f64.round(x).to_i32()
+        g.y=std.f64.round(y).to_i32()
+        return (g,true)
+    }
+    (g,false)
+}
+
+priv fn prefs_enquadrar_janela(g:GeometriaPrefs,area:GeometriaPrefs,posicao:bool)->GeometriaPrefs {
+    if area.w<=0 || area.h<=0 {return GeometriaPrefs {}}
+    let w=std.num.min(g.w,area.w)
+    let h=std.num.min(g.h,area.h)
+    let x=if posicao {std.num.clamp(g.x,area.x,area.x+(area.w-w))} else {area.x+(area.w-w)/2}
+    let y=if posicao {std.num.clamp(g.y,area.y,area.y+(area.h-h))} else {area.y+(area.h-h)/2}
+    GeometriaPrefs {x,y,w,h}
+}
+
+priv fn prefs_lembrar_geometria(mut p:Preferencias,g:GeometriaPrefs) {
+    if g.w<640 || g.h<400 {return}
+    p.janela_tam=.Some([g.w.to_f64(),g.h.to_f64()])
+    p.janela_pos=.Some([g.x.to_f64(),g.y.to_f64()])
+}
+
+test "preferências recuperam geometria e decodificador do player" {
+    let p=preferencias_decodificar("{\"janela_tam\":[1440,900],\"janela_pos\":[-1680.5,42],\"decodificador\":\"cpu\",\"volume\":80}")
+    let (g,tem_pos)=prefs_geometria(p)
+    assert tem_pos && g.x==-1681 && g.y==42 && g.w==1440 && g.h==900
+    assert p.decodificador=="cpu" && p.volume==80
+    let antiga=preferencias_decodificar("{\"volume\":66}")
+    let (padrao,posicao)=prefs_geometria(antiga)
+    assert !posicao && padrao.w==1280 && padrao.h==800 && antiga.volume==66 && antiga.decodificador=="auto"
+    let invalida=preferencias_decodificar("{\"janela_tam\":[500,900],\"janela_pos\":[-1000001,40],\"decodificador\":\"outro\"}")
+    let (g_invalida,pos_invalida)=prefs_geometria(invalida)
+    assert !pos_invalida && g_invalida.w==1280 && g_invalida.h==800 && invalida.decodificador=="auto"
+}
+
+test "preferências mantêm monitor negativo e trazem janela de volta à área de trabalho" {
+    let pedido=GeometriaPrefs {x:-1800,y:60,w:1280,h:800}
+    let esquerda=GeometriaPrefs {x:-1920,y:0,w:1920,h:1040}
+    let volta=prefs_enquadrar_janela(pedido,esquerda,true)
+    assert volta.x==-1800 && volta.y==60 && volta.w==1280 && volta.h==800
+    let primaria=GeometriaPrefs {x:0,y:0,w:1200,h:780}
+    let sem_monitor=prefs_enquadrar_janela(pedido,primaria,true)
+    assert sem_monitor.x==0 && sem_monitor.y==0 && sem_monitor.w==1200 && sem_monitor.h==780
+    let centro=prefs_enquadrar_janela(GeometriaPrefs {},esquerda,false)
+    assert centro.x==-1600 && centro.y==120
+}
+
+test "preferências serializam geometria normal sem gravar tamanho inválido" {
+    let p=Preferencias {decodificador:"gpu"}
+    prefs_lembrar_geometria(mut p,GeometriaPrefs {x:-1600,y:50,w:1440,h:900})
+    prefs_lembrar_geometria(mut p,GeometriaPrefs {x:0,y:0,w:0,h:0})
+    let recarga=preferencias_decodificar(std.json.encode(p))
+    let (g,tem_pos)=prefs_geometria(recarga)
+    assert tem_pos && g.x==-1600 && g.y==50 && g.w==1440 && g.h==900
+    assert recarga.decodificador=="gpu"
+}
+

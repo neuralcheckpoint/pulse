@@ -1,0 +1,467 @@
+namespace motor
+
+@derive(Copy)
+priv struct AbcPonto {x:f64, y:f64, z:f64}
+priv struct AbcMatriz {m:[f64;16]}
+@derive(Copy)
+priv struct AbcLinha {a:AbcPonto, b:AbcPonto}
+priv struct AbcCamera {nome:str, mundo:AbcMatriz, focal:f64, largura:f64, altura:f64}
+priv struct AbcQuadro {linhas:Vec<AbcLinha>, cameras:Vec<AbcCamera>, malhas:u64, arestas:u64}
+priv const ABC_SEN20:f64 = 0.3420201433256687
+priv const ABC_TAN20:f64 = 0.3639702342662023
+
+pub extern service AbcWin {
+    fn linha(dc:u64,x:i32,y:i32)->i32 = "LineTo";
+    fn mover(dc:u64,x:i32,y:i32,ant:u64)->i32 = "MoveToEx";
+    fn pena(estilo:i32,larg:i32,cor:u32)->u64 = "CreatePen";
+    fn recorte(dc:u64,x:i32,y:i32,x1:i32,y1:i32)->i32 = "IntersectClipRect";
+    fn captura(j:u64)->u64 = "SetCapture";
+}
+
+pub struct AbcCena {
+    pub total:u64, pub fps:f64, pub aviso:str,
+    arquivo:Option<AbcArquivo>, quadro:Option<AbcQuadro>,
+    alvo:AbcPonto, distancia:f64, giro:f64, altura:f64,
+    vista:u64, arrasto:u64, mx:i32, my:i32,
+}
+
+priv fn abc_p(x:f64,y:f64,z:f64)->AbcPonto {AbcPonto {x:x,y:y,z:z}}
+priv fn abc_mais(a:AbcPonto,b:AbcPonto)->AbcPonto {abc_p(a.x+b.x,a.y+b.y,a.z+b.z)}
+priv fn abc_menos(a:AbcPonto,b:AbcPonto)->AbcPonto {abc_p(a.x-b.x,a.y-b.y,a.z-b.z)}
+priv fn abc_vezes(a:AbcPonto,s:f64)->AbcPonto {abc_p(a.x*s,a.y*s,a.z*s)}
+priv fn abc_dot(a:AbcPonto,b:AbcPonto)->f64 {a.x*b.x+a.y*b.y+a.z*b.z}
+priv fn abc_cruz(a:AbcPonto,b:AbcPonto)->AbcPonto {abc_p(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
+priv fn abc_norm(a:AbcPonto)->AbcPonto {abc_vezes(a,1.0/std.num.max(std.f64.sqrt(abc_dot(a,a)),1e-12))}
+priv fn abc_finito(p:AbcPonto)->bool {std.f64.is_finite(p.x) && std.f64.is_finite(p.y) && std.f64.is_finite(p.z)}
+
+priv fn abc_identidade()->AbcMatriz {
+    AbcMatriz {m:[1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]}
+}
+
+priv fn abc_mul(a:AbcMatriz,b:AbcMatriz)->AbcMatriz {
+    let m = abc_identidade()
+    for i in 0..4 {
+        for j in 0..4 {
+            let v = 0.0
+            for k in 0..4 {v += a.m[4*i+k]*b.m[4*k+j]}
+            m.m[4*i+j] = v
+        }
+    }
+    m
+}
+
+priv fn abc_eixo(m:AbcMatriz,n:u64)->AbcPonto {abc_p(m.m[n*4],m.m[n*4+1],m.m[n*4+2])}
+
+priv fn abc_transformar(p:AbcPonto,m:AbcMatriz)->AbcPonto {
+    abc_mais(abc_mais(abc_vezes(abc_eixo(m,0),p.x),abc_vezes(abc_eixo(m,1),p.y)),abc_mais(abc_vezes(abc_eixo(m,2),p.z),abc_eixo(m,3)))
+}
+
+priv fn abc_rotacao(eixo:AbcPonto,graus:f64)->AbcMatriz {
+    let e = abc_norm(eixo)
+    let a = graus*0.017453292519943295
+    let s = std.f64.sin(a)
+    let c = std.f64.cos(a)
+    let t = 1.0-c
+    let x = e.x
+    let y = e.y
+    let z = e.z
+    AbcMatriz {m:[
+        t*x*x+c,t*x*y+s*z,t*x*z-s*y,0.0,
+        t*x*y-s*z,t*y*y+c,t*y*z+s*x,0.0,
+        t*x*z+s*y,t*y*z-s*x,t*z*z+c,0.0,
+        0.0,0.0,0.0,1.0]}
+}
+
+priv fn abc_transformacao(d:[u8], o:AbcObjeto, i:u64)->Option<AbcMatriz> {
+    let local = abc_identidade()
+    if o.ops.total == 0 {return .Some(local)}
+    let .Some(ops) = abc_amostra(d,o.ops,i) else {return .None}
+    let .Some(vals) = abc_amostra(d,o.vals,i) else {return .None}
+    let n:u64 = if o.vals.pod == 10 {4} else {8}
+    if o.ops.pod != 1 || (o.vals.pod != 10 && o.vals.pod != 11) {return .None}
+    let at = vals.ini
+    for k in ops.ini..ops.fim {
+        let op = d[k] >> 4
+        let qtd:u64 = match op {0=>3,1=>3,2=>4,3=>16,4=>1,5=>1,6=>1,_=>0}
+        if qtd == 0 || vals.fim-at < qtd*n {return .None}
+        let mat = abc_identidade()
+        if op == 3 {
+            for l in 0..16 {mat.m[l] = abc_real(d,at+l*n,o.vals.pod)}
+        } else if op == 0 {
+            mat.m[0] = abc_real(d,at,o.vals.pod)
+            mat.m[5] = abc_real(d,at+n,o.vals.pod)
+            mat.m[10] = abc_real(d,at+2*n,o.vals.pod)
+        } else if op == 1 {
+            for l in 0..3 {mat.m[12+l] = abc_real(d,at+l*n,o.vals.pod)}
+        } else if op == 2 {
+            mat = abc_rotacao(abc_p(abc_real(d,at,o.vals.pod),abc_real(d,at+n,o.vals.pod),abc_real(d,at+n*2,o.vals.pod)),abc_real(d,at+n*3,o.vals.pod))
+        } else {
+            let e = match op {4=>abc_p(1.0,0.0,0.0),5=>abc_p(0.0,1.0,0.0),_=>abc_p(0.0,0.0,1.0)}
+            mat = abc_rotacao(e,abc_real(d,at,o.vals.pod))
+        }
+        at += n*qtd
+        local = abc_mul(mat,local)
+    }
+    if at != vals.fim {return .None}
+    .Some(local)
+}
+
+priv fn abc_malha(d:[u8],o:AbcObjeto,m:AbcMatriz,i:u64,mut linhas:Vec<AbcLinha>,mut arestas:Vec<u64>)->bool {
+    let .Some(p) = abc_amostra(d,o.pontos,i) else {return false}
+    let .Some(f) = abc_amostra(d,o.indices,i) else {return false}
+    let .Some(c) = abc_amostra(d,o.contagens,i) else {return false}
+    if o.pontos.pod != 10 || o.pontos.largura != 3 || o.indices.pod != 6 || o.contagens.pod != 6 {return false}
+    if (p.fim-p.ini)%12 != 0 || (c.fim-c.ini)%4 != 0 || (f.fim-f.ini)%4 != 0 {return false}
+    let np = (p.fim-p.ini)/12
+    let pts:Vec<AbcPonto> = Vec.with_capacity(np)
+    for j in 0..np {
+        let at = p.ini+j*12
+        let ponto = abc_transformar(abc_p(abc_real(d,at,10),abc_real(d,at+4,10),abc_real(d,at+8,10)),m)
+        if !abc_finito(ponto) {return false}
+        pts.push(ponto)
+    }
+    let vistos = Set.new<u64>()
+    let at = f.ini
+    for face in 0..((c.fim-c.ini)/4) {
+        let n = abc_le(d,c.ini+face*4,4)
+        if n > (f.fim-at)/4 {return false}
+        for j in 0..n {
+            let a = abc_le(d,at+4*j,4)
+            let b = abc_le(d,at+4*((j+1)%n),4)
+            if a >= np || b >= np {return false}
+            if a == b {continue}
+            let chave = (std.num.min(a,b)<<32) | std.num.max(a,b)
+            if vistos.insert(chave) {
+                arestas[0] += 1
+                // Double the stride while preserving an even sample of the archive.
+                if linhas.len() == ABC_CAP && arestas[0]%arestas[1] == 0 {
+                    for k in 0..ABC_CAP/2 {linhas[k] = linhas[2*k+1]}
+                    while linhas.len() > ABC_CAP/2 {let _ = linhas.pop() ?? AbcLinha {a:abc_p(0.0,0.0,0.0),b:abc_p(0.0,0.0,0.0)}}
+                    arestas[1] *= 2
+                }
+                if arestas[0]%arestas[1] == 0 {linhas.push(AbcLinha {a:pts[a],b:pts[b]})}
+            }
+        }
+        at += 4*n
+    }
+    at == f.fim
+}
+
+priv fn abc_camera(d:[u8],o:AbcObjeto,mat:AbcMatriz,nome:str,i:u64)->Option<AbcCamera> {
+    let .Some(c) = abc_amostra(d,o.camera,i) else {return .None}
+    let n:u64 = if o.camera.pod == 10 {4} else {8}
+    if (o.camera.pod != 10 && o.camera.pod != 11) || c.fim-c.ini < 4*n {return .None}
+    let focal = abc_real(d,c.ini,o.camera.pod)
+    let w = abc_real(d,c.ini+n,o.camera.pod)
+    let h = abc_real(d,c.ini+n*3,o.camera.pod)
+    if !(focal > 0.0 && w > 0.0 && h > 0.0 && std.f64.is_finite(focal+w+h)) {return .None}
+    for k in 0..4 {if !abc_finito(abc_eixo(mat,k)) {return .None}}
+    .Some(AbcCamera {nome:nome.clone(),mundo:mat.clone(),focal:focal,largura:w,altura:h})
+}
+
+priv fn abc_geometria(arquivo:AbcArquivo,q:u64)->Option<AbcQuadro> {
+    let mundos:Vec<AbcMatriz> = Vec.with_capacity(arquivo.objetos.len())
+    let linhas:Vec<AbcLinha> = []
+    let cameras:Vec<AbcCamera> = []
+    let arestas:Vec<u64> = [0,1]
+    let malhas:u64 = 0
+    let d = arquivo.dados.view_of()
+    for o in arquivo.objetos {
+        let .Some(local) = abc_transformacao(d,o,q) else {return .None}
+        let .Some(herda) = abc_amostra(d,o.herda,q) else {return .None}
+        let m = if o.pai != std.u64.MAX && (herda.ini == herda.fim || d[herda.ini] != 0) {abc_mul(local,mundos[o.pai])} else {local}
+        mundos.push(m.clone())
+        if o.pontos.total > 0 && o.indices.total > 0 && o.contagens.total > 0 {
+            malhas += 1
+            if !abc_malha(d,o,m,q,mut linhas,mut arestas) {return .None}
+        }
+        if o.camera.total > 0 {
+            let nome = if o.pai != std.u64.MAX && !arquivo.objetos[o.pai].nome.is_empty() {arquivo.objetos[o.pai].nome.clone()} else {o.nome.clone()}
+            if abc_camera(d,o,m,nome,q) is .Some(c) {cameras.push(move c)}
+        }
+    }
+    .Some(AbcQuadro {linhas:move linhas,cameras:move cameras,malhas:malhas,arestas:arestas[0]})
+}
+
+pub fn abc_caminho(caminho:str)->bool {
+    let n = caminho.len()
+    n >= 4 && caminho.byte(n-4) == '.' && (caminho.byte(n-3)|32) == 'a' && (caminho.byte(n-2)|32) == 'b' && (caminho.byte(n-1)|32) == 'c'
+}
+
+pub fn abc_vazia()->AbcCena {
+    AbcCena {total:0,fps:24.0,aviso:"",arquivo:.None,quadro:.None,alvo:abc_p(0.0,0.0,0.0),distancia:10.0,giro:0.6,altura:0.35,vista:0,arrasto:0,mx:0,my:0}
+}
+
+pub fn abc_abrir(caminho:str)->AbcCena needs { std.sys.Fs } {
+    let cena = abc_vazia()
+    let bytes = try {std.sys.Fs.read(caminho)?} catch {std.sys.IoError {..} => []}
+    if bytes.is_empty() {cena.aviso = "Não foi possível ler o arquivo Alembic."; return move cena}
+    if abc_ler(move bytes) is .Some(a) {
+        cena.total = a.total
+        cena.fps = a.fps
+        cena.arquivo = .Some(move a)
+    } else {cena.aviso = "Alembic inválido ou formato diferente de Ogawa."}
+    move cena
+}
+
+pub fn abc_enquadrar(mut cena:AbcCena) {
+    let .Some(q) = cena.quadro else {return}
+    if q.linhas.is_empty() {return}
+    let lo = q.linhas[0].a
+    let hi = lo
+    for l in q.linhas {
+        lo = abc_p(std.num.min(lo.x,std.num.min(l.a.x,l.b.x)),std.num.min(lo.y,std.num.min(l.a.y,l.b.y)),std.num.min(lo.z,std.num.min(l.a.z,l.b.z)))
+        hi = abc_p(std.num.max(hi.x,std.num.max(l.a.x,l.b.x)),std.num.max(hi.y,std.num.max(l.a.y,l.b.y)),std.num.max(hi.z,std.num.max(l.a.z,l.b.z)))
+    }
+    let d = abc_menos(hi,lo)
+    cena.alvo = abc_vezes(abc_mais(lo,hi),0.5)
+    cena.distancia = std.num.max(1e-3,std.f64.sqrt(abc_dot(d,d))*0.5)*1.1/ABC_SEN20
+}
+
+pub fn abc_quadro(mut cena:AbcCena,q:u64)->bool {
+    let .Some(a) = cena.arquivo else {return false}
+    let primeiro = cena.quadro is .None
+    cena.quadro = abc_geometria(a,q)
+    if cena.quadro is .None {
+        cena.aviso = "Não foi possível ler a geometria deste quadro."
+        return false
+    }
+    cena.aviso = ""
+    if primeiro {abc_enquadrar(mut cena)}
+    true
+}
+
+pub fn abc_proxima_camera(mut cena:AbcCena) {
+    let n = if cena.quadro is .Some(q) {q.cameras.len()} else {0}
+    cena.vista = if cena.vista >= n {0} else {cena.vista+1}
+}
+
+priv struct AbcOlho {p:AbcPonto, x:AbcPonto, y:AbcPonto, z:AbcPonto, f:f64}
+
+priv fn abc_olho_orbita(c:AbcCena,h:i32)->AbcOlho {
+    let r = c.distancia*std.f64.cos(c.altura)
+    let p = abc_mais(c.alvo,abc_p(r*std.f64.sin(c.giro),c.distancia*std.f64.sin(c.altura),r*std.f64.cos(c.giro)))
+    let z = abc_norm(abc_menos(p,c.alvo))
+    let x = abc_norm(abc_cruz(abc_p(0.0,1.0,0.0),z))
+    AbcOlho {p:p,x:x,y:abc_cruz(z,x),z:z,f:h.to_f64()*0.5/ABC_TAN20}
+}
+
+priv fn abc_inverso_eixo(m:AbcMatriz,k:u64)->AbcPonto {
+    let a = abc_eixo(m,k)
+    abc_vezes(a,1.0/std.num.max(1e-12,abc_dot(a,a)))
+}
+
+priv fn abc_ver(olho:AbcOlho,p:AbcPonto)->AbcPonto {
+    let d = abc_menos(p,olho.p)
+    abc_p(abc_dot(d,olho.x),abc_dot(d,olho.y),abc_dot(d,olho.z))
+}
+
+priv fn abc_tela(v:AbcPonto,f:f64,cx:f64,cy:f64)->(i32,i32) {
+    // Keep coordinates finite and within GDI's working range before its viewport clip.
+    let x = std.f64.clamp(cx-v.x*f/v.z,-1000000.0,1000000.0)
+    let y = std.f64.clamp(cy+v.y*f/v.z,-1000000.0,1000000.0)
+    (std.f64.round(x).to_i32(),std.f64.round(y).to_i32())
+}
+
+priv fn abc_segmento(dc:u64,olho:AbcOlho,a:AbcPonto,b:AbcPonto,perto:f64,cx:f64,cy:f64) needs { AbcWin } {
+    let u = abc_ver(olho,a)
+    let v = abc_ver(olho,b)
+    let du = -u.z-perto
+    let dv = -v.z-perto
+    if !abc_finito(u) || !abc_finito(v) || (du < 0.0 && dv < 0.0) {return}
+    if du < 0.0 {u = abc_mais(u,abc_vezes(abc_menos(v,u),du/(du-dv)))}
+    else if dv < 0.0 {v = abc_mais(v,abc_vezes(abc_menos(u,v),dv/(dv-du)))}
+    let (x0,y0) = abc_tela(u,olho.f,cx,cy)
+    let (x1,y1) = abc_tela(v,olho.f,cx,cy)
+    let _ = AbcWin.mover(dc,x0,y0,0)
+    let _ = AbcWin.linha(dc,x1,y1)
+}
+
+priv fn abc_frustum(dc:u64,olho:AbcOlho,cam:AbcCamera,tam:f64,perto:f64,cx:f64,cy:f64) needs { BarraWin, AbcWin } {
+    let p = abc_eixo(cam.mundo,3)
+    let l = cam.largura*5.0/cam.focal
+    let a = cam.altura*5.0/cam.focal
+    let dist = tam*std.f64.sqrt(1.0+l*l+a*a)
+    let cantos:Vec<AbcPonto> = []
+    for k in 0..4 {
+        let sx = if k == 0 || k == 3 {-1.0} else {1.0}
+        let sy = if k < 2 {-1.0} else {1.0}
+        let mundo = abc_transformar(abc_p(sx*l*tam,sy*a*tam,-tam),cam.mundo)
+        cantos.push(abc_mais(p,abc_vezes(abc_norm(abc_menos(mundo,p)),dist)))
+    }
+    let pena = AbcWin.pena(0,1,0x4fa6d6)
+    let ant = BarraWin.selecionar(dc,pena)
+    for k in 0..4 {
+        abc_segmento(dc,olho,p,cantos[k],perto,cx,cy)
+        abc_segmento(dc,olho,cantos[k],cantos[(k+1)%4],perto,cx,cy)
+    }
+    let _ = BarraWin.selecionar(dc,ant)
+    let _ = BarraWin.apagar(pena)
+}
+
+pub fn abc_desenhar(dc:u64,cena:AbcCena,w:i32,y:i32,h:i32,plate:Comparacao) needs { BarraWin, AbcWin, Win } {
+    if w <= 0 || h <= 0 {return}
+    let .Some(q) = cena.quadro else {
+        let modo = BarraWin.fundo(dc,1)
+        barra_texto(dc,cena.aviso,0x9898e8,12,y+12,w-24,20,0)
+        let _ = BarraWin.fundo(dc,modo)
+        return
+    }
+    let cx = w.to_f64()*0.5
+    let cy = y.to_f64()+h.to_f64()*0.5
+    let olho = abc_olho_orbita(cena,h)
+    let perto = std.num.max(cena.distancia*0.001,0.001)
+    let salva = BarraWin.salvar(dc)
+    if salva == 0 {return}
+    let _ = AbcWin.recorte(dc,0,y,w,y+h)
+    let filme_w:i32 = 0
+    let filme_h:i32 = 0
+    let camera_ativa = cena.vista > 0 && cena.vista <= q.cameras.len()
+    if camera_ativa {
+        let c = q.cameras[cena.vista-1]
+        let aspecto = c.largura/c.altura
+        let util_w = std.num.max(1,w-48).to_f64()
+        let util_h = std.num.max(1,h-48).to_f64()
+        let largura = std.num.min(util_w,util_h*aspecto)
+        filme_w = std.num.max(1,largura.to_i32())
+        filme_h = std.num.max(1,(largura/aspecto).to_i32())
+        olho = AbcOlho {p:abc_eixo(c.mundo,3),x:abc_inverso_eixo(c.mundo,0),y:abc_inverso_eixo(c.mundo,1),z:abc_inverso_eixo(c.mundo,2),f:largura*0.5*c.focal/(c.largura*5.0)}
+        barra_ret(dc,0x0d0d0d,0,y,w,h)
+        let left = (w-filme_w)/2
+        let top = y+(h-filme_h)/2
+        barra_ret(dc,0x4fa6d6,left-1,top-1,filme_w+2,filme_h+2)
+        barra_ret(dc,0x121212,left,top,filme_w,filme_h)
+        if plate.quadro!=std.u64.MAX && !plate.pixels.is_empty() {
+            let _=imagem(dc,plate.pixels,left,top,filme_w,filme_h,plate.info.w,plate.info.h)
+        }
+        let _ = AbcWin.recorte(dc,left,top,left+filme_w,top+filme_h)
+    } else {
+        let pena_grade = AbcWin.pena(0,1,0x2a2a2a)
+        let ant_grade = BarraWin.selecionar(dc,pena_grade)
+        let passo = std.f64.pow(10.0,std.f64.floor(std.f64.ln(cena.distancia/4.0)/2.302585092994046))
+        let x = std.f64.round(cena.alvo.x/passo)*passo
+        let z = std.f64.round(cena.alvo.z/passo)*passo
+        for k in 0..21 {
+            let d = (k.to_f64()-10.0)*passo
+            abc_segmento(dc,olho,abc_p(x+d,0.0,z-10.0*passo),abc_p(x+d,0.0,z+10.0*passo),perto,cx,cy)
+            abc_segmento(dc,olho,abc_p(x-10.0*passo,0.0,z+d),abc_p(x+10.0*passo,0.0,z+d),perto,cx,cy)
+        }
+        let _ = BarraWin.selecionar(dc,ant_grade)
+        let _ = BarraWin.apagar(pena_grade)
+    }
+    let pena = AbcWin.pena(0,1,0x838383)
+    let ant = BarraWin.selecionar(dc,pena)
+    for linha in q.linhas {abc_segmento(dc,olho,linha.a,linha.b,perto,cx,cy)}
+    let _ = BarraWin.selecionar(dc,ant)
+    let _ = BarraWin.apagar(pena)
+    if !camera_ativa && !q.cameras.is_empty() {abc_frustum(dc,olho,q.cameras[0],cena.distancia*0.06,perto,cx,cy)}
+    let _ = BarraWin.restaurar(dc,salva)
+    let estado_legenda = BarraWin.salvar(dc)
+    if estado_legenda == 0 {return}
+    let _ = BarraWin.fundo(dc,1)
+    let fonte = barra_fonte("Segoe UI",13)
+    if fonte != 0 {let _ = BarraWin.selecionar(dc,fonte)}
+    let texto = "${q.malhas} malhas · ${q.arestas} arestas"
+    barra_texto(dc,texto,0xc8c8c8,12,y+12,w-24,20,0)
+    if !q.cameras.is_empty() {
+        let c = q.cameras[if camera_ativa {cena.vista-1} else {0}]
+        let info = if !camera_ativa {"C olha pela câmera"} else if cena.vista == q.cameras.len() {"C volta à órbita"} else {"C passa à próxima"}
+        barra_texto(dc,"${c.nome} · $info",0x4fa6d6,12,y+32,w-24,20,0)
+    }
+    barra_texto(dc,"Arrastar gira · botão do meio move · roda aproxima · duplo clique enquadra",0x9a9a9a,12,y+h-24,w-24,20,0)
+    let _ = BarraWin.restaurar(dc,estado_legenda)
+    if fonte != 0 {let _ = BarraWin.apagar(fonte)}
+}
+
+priv fn abc_deslocar(mut cena:AbcCena,modo:u64,dx:i32,dy:i32,h:i32) {
+    if dx == 0 && dy == 0 {return}
+    cena.vista = 0
+    if modo == 1 {
+        cena.giro = (cena.giro-dx.to_f64()*0.008)%6.283185307179586
+        cena.altura = std.f64.clamp(cena.altura+dy.to_f64()*0.008,-1.5,1.5)
+    } else {
+        let olho = abc_olho_orbita(cena,std.num.max(1,h))
+        let k = cena.distancia/olho.f
+        cena.alvo = abc_mais(cena.alvo,abc_mais(abc_vezes(olho.x,-dx.to_f64()*k),abc_vezes(olho.y,dy.to_f64()*k)))
+    }
+}
+
+priv fn abc_zoom(mut cena:AbcCena,delta:i32) {
+    cena.vista = 0
+    cena.distancia = std.f64.clamp(cena.distancia*std.f64.exp(-delta.to_f64()*0.002),1e-4,1e12)
+}
+
+test "Alembic identifica extensão sem depender da caixa" {
+    assert abc_caminho("câmera.ABC")
+    assert abc_caminho(".abc")
+    assert !abc_caminho("cena.abc.mov")
+    assert !abc_caminho("abc")
+}
+
+test "Alembic rejeita Ogawa truncado e assinatura HDF5" {
+    let truncado:Vec<u8> = b"Ogawa\xff\x00\x01"
+    let hdf5:Vec<u8> = b"\x89HDF\r\n\x1a\n00000000"
+    assert abc_ler(move truncado) is .None
+    assert abc_ler(move hdf5) is .None
+}
+
+test "Alembic matriz segue vetor-linha e ordem filho-pai" {
+    let pai = abc_identidade()
+    pai.m[14] = 5.0
+    let local = abc_rotacao(abc_p(0.0,0.0,1.0),90.0)
+    let p = abc_transformar(abc_p(2.0,0.0,0.0),abc_mul(local,pai))
+    assert std.f64.abs(p.x) < 0.000001
+    assert std.f64.abs(p.y-2.0) < 0.000001
+    assert p.z == 5.0
+}
+
+priv fn abc_word(n:u64)->i32 {
+    let v = (n & 65535).to_i32()
+    if v >= 32768 {v-65536} else {v}
+}
+
+pub fn abc_mouse(mut cena:AbcCena,j:u64,id:u64,wp:u64,lp:u64,w:i32,h:i32,cinema:bool)->bool needs { AbcWin, Win } {
+    let top:i32 = if cinema {0} else {34}
+    let fundo:i32 = if cinema {h} else {h-54}
+    let x = abc_word(lp)
+    let y = abc_word(lp>>16)
+    let dentro = x >= 0 && x < w && y >= top && y < fundo
+    if (id == 31 || id == 533) && cena.arrasto != 0 {
+        cena.arrasto = 0
+        if id == 31 {let _ = Win.soltar()}
+        return true
+    }
+    if id == 522 {
+        let p:Vec<i32> = [x,y]
+        if Win.ponto_cliente(j,mut p) == 0 || p[0] < 0 || p[0] >= w || p[1] < top || p[1] >= fundo {return false}
+        abc_zoom(mut cena,abc_word(wp>>16))
+        return true
+    }
+    if id == 512 && cena.arrasto != 0 {
+        let modo:u64 = if cena.arrasto == 513 {1} else {2}
+        let dx = x-cena.mx
+        let dy = y-cena.my
+        abc_deslocar(mut cena,modo,dx,dy,fundo-top)
+        cena.mx = x
+        cena.my = y
+        return true
+    }
+    if (id == 514 && cena.arrasto == 513) || (id == 517 && cena.arrasto == 516) || (id == 520 && cena.arrasto == 519) {
+        cena.arrasto = 0
+        let _ = Win.soltar()
+        return true
+    }
+    if dentro && id == 515 {
+        abc_enquadrar(mut cena)
+        cena.vista = 0
+        return true
+    }
+    if dentro && (id == 513 || id == 519) {
+        cena.arrasto = id
+        cena.mx = x
+        cena.my = y
+        let _ = AbcWin.captura(j)
+        return true
+    }
+    false
+}

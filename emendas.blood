@@ -1,0 +1,163 @@
+namespace motor
+
+@derive(Copy)
+priv struct PontaEmenda {
+    r:f64=0.0, g:f64=0.0, b:f64=0.0, grao:f32=0.0,
+}
+
+@derive(Copy, std.Json)
+priv struct MedidaEmenda {
+    delta_stops:f64=0.0, desvio_cor:f64=0.0, razao_grao:Option<f32>=.None, alerta:bool=false,
+}
+
+priv struct EmendaJob {
+    handle:u64=0, indice:u64=0, a:str="", b:str="", saida:Vec<u8>=[],
+}
+
+priv fn emenda_ler_stream(path:str,quadro:u64,info:VideoInfo,camada:str)->u64 needs {VideoWin} {
+    if !video_is_exr(path) {return iniciar_video(path,quadro,info.fps,info)}
+    let args=exr_args("linear",ExrCor {desligada:true})
+    if args.is_empty() {return 0}
+    args.push(camada.clone())
+    args.push("")
+    args.push("${info.w}")
+    args.push("${info.h}")
+    args.push(path.clone())
+    video_spawn("python.exe",args)
+}
+
+priv fn emenda_pixel_linear(linha:[u8],x:u64)->(f64,f64,f64) {
+    let pos=x*16
+    (sonda_float(linha,pos),sonda_float(linha,pos+4),sonda_float(linha,pos+8))
+}
+
+priv fn emenda_positivo(v:f64)->f64 {
+    if std.f64.is_finite(v) && v>0.0 {v} else {0.0}
+}
+
+priv fn emenda_ponta(path:str,quadro:u64)->Option<PontaEmenda> needs {VideoWin,std.sys.Fs} {
+    let linear=video_is_exr(path)
+    let arquivo=path.clone()
+    let indice=quadro
+    if linear {
+        let lista=serie(path)
+        if !lista.is_empty() {
+            if quadro>=lista.len() {return .None}
+            arquivo=lista[quadro].clone()
+        }
+        indice=0
+    }
+    let info=video_empty()
+    let camada=""
+    if linear {
+        let meta=exr_sondar(arquivo,ExrCor {desligada:true})
+        if meta.camadas.is_empty() {return .None}
+        camada=meta.camadas[0].clone()
+        info=exr_video(meta)
+    } else {info=sondar(arquivo)}
+    if info.w<=0 || info.h<=0 || info.w>32768 || info.h>32768 || indice>=info.total {return .None}
+    let stream=emenda_ler_stream(arquivo,indice,info,camada)
+    if stream==0 {return .None}
+    defer fechar_video(stream)
+    let w=info.w.to_u64()
+    let h=info.h.to_u64()
+    let passo=std.num.max(1,std.f64.ceil(std.f64.sqrt((w*h).to_f64()/2048.0)).to_u64())
+    let (x0,y0,gw,gh)=analise_recorte_grao(w,h)
+    let tem_grao=gw>=16 && gh>=16
+    let linha:Vec<u8>=Vec.filled(w*(if linear {16} else {4}),0)
+    let luma=Vec.with_capacity<f32>(if tem_grao {gw*gh} else {0})
+    let p=PontaEmenda {}
+    let amostras:u64=0
+    for y in 0..h {
+        if !ler_video(stream,mut linha) {return .None}
+        if y%passo==0 {
+            let x:u64=0
+            while x<w {
+                if linear {
+                    let (r,g,b)=emenda_pixel_linear(linha,x)
+                    p.r+=emenda_positivo(r)
+                    p.g+=emenda_positivo(g)
+                    p.b+=emenda_positivo(b)
+                } else {
+                    let i=x*4
+                    p.r+=cor_linear(linha[i+2])
+                    p.g+=cor_linear(linha[i+1])
+                    p.b+=cor_linear(linha[i])
+                }
+                amostras+=1
+                x+=passo
+            }
+        }
+        if tem_grao && y>=y0 && y<y0+gh {
+            for x in x0..x0+gw {
+                let l=if linear {
+                    let (r,g,b)=emenda_pixel_linear(linha,x)
+                    cor_luma(cor_srgb(emenda_positivo(r)),cor_srgb(emenda_positivo(g)),cor_srgb(emenda_positivo(b))).to_f32()
+                } else {analise_luma(linha,x*4)}
+                luma.push(l)
+            }
+        }
+    }
+    p.r/=amostras.to_f64()
+    p.g/=amostras.to_f64()
+    p.b/=amostras.to_f64()
+    if tem_grao {p.grao=analise_sigma(luma,gw,gh)}
+    .Some(p)
+}
+
+priv fn emenda_medir(a:PontaEmenda,b:PontaEmenda)->MedidaEmenda {
+    let a_luma=std.num.max(0.00001,cor_luma(a.r,a.g,a.b))
+    let b_luma=std.num.max(0.00001,cor_luma(b.r,b.g,b.b))
+    let delta=std.f64.log2(b_luma/a_luma)
+    let sa=std.num.max(0.00001,a.r+a.g+a.b)
+    let sb=std.num.max(0.00001,b.r+b.g+b.b)
+    let cor=std.num.max(std.f64.abs(b.r/sb-a.r/sa),std.num.max(std.f64.abs(b.g/sb-a.g/sa),std.f64.abs(b.b/sb-a.b/sa)))
+    let grao:Option<f32>=if a.grao>0.00001 && b.grao>0.00001 {.Some(b.grao/a.grao)} else {.None}
+    let grao_alerta=if grao is .Some(r) {r<0.65 || r>1.55} else {false}
+    MedidaEmenda {delta_stops:delta,desvio_cor:cor,razao_grao:grao,alerta:std.f64.abs(delta)>0.75 || cor>0.12 || grao_alerta}
+}
+
+priv fn emenda_worker(a:str,b:str,ultimo:u64)->u8 needs {VideoWin,McpWin,std.sys.Fs} {
+    let .Some(fim)=emenda_ponta(a,ultimo) else {return 1}
+    let .Some(ini)=emenda_ponta(b,0) else {return 1}
+    let texto=std.json.encode(emenda_medir(fim,ini))
+    if mcp_escrever(std.bytes.of_str(texto)) {0} else {1}
+}
+
+priv fn emenda_pendente(corte:Corte)->bool {corte.emendas.len()+1<corte.arquivos.len()}
+
+priv fn emenda_atualizar(mut job:EmendaJob,mut corte:Corte) needs {VideoWin} {
+    let k=corte.emendas.len()
+    let pendente=emenda_pendente(corte)
+    if job.handle!=0 && (!pendente || job.indice!=k || job.a!=corte.arquivos[k] || job.b!=corte.arquivos[k+1]) {
+        fechar_video(job.handle)
+        job=EmendaJob {}
+    }
+    if !pendente {return}
+    if job.handle==0 {
+        let a=corte.arquivos[k]
+        let b=corte.arquivos[k+1]
+        let ultimo=corte.totais[k]-1
+        let h=revisao_iniciar("emenda",a,b,ultimo,ultimo,"","")
+        if h==0 {corte.emendas.push(.None)}
+        else {job=EmendaJob {handle:h,indice:k,a:a.clone(),b:b.clone()}}
+        return
+    }
+    let termino=video_saida(job.handle)
+    let buf:Vec<u8>=Vec.filled(512,0)
+    let n=video_pipe_disponivel(job.handle,mut buf)
+    if n>0 {
+        if job.saida.len()+n<=512 {job.saida.push_bytes(buf.view_of()[0..n]);return}
+        fechar_video(job.handle)
+        job=EmendaJob {}
+        corte.emendas.push(.None)
+    } else if termino is .Some(ok) {
+        let medida:Option<MedidaEmenda>=if ok {
+            let txt=std.text.from_utf8_slice(job.saida.view_of()) ?? ""
+            try {.Some(std.json.decode<MedidaEmenda>(txt)?)} catch {std.json.Bad {..}=>.None}
+        } else {.None}
+        fechar_video(job.handle)
+        job=EmendaJob {}
+        corte.emendas.push(medida)
+    }
+}

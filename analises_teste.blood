@@ -1,0 +1,132 @@
+namespace motor
+
+priv fn teste_analise_foto(w:u64,h:u64,valor:u8,alfa:u8)->Vec<u8> {
+    let p:Vec<u8>=[]
+    for i in 0..w*h {p.push(valor);p.push(valor);p.push(valor);p.push(alfa)}
+    move p
+}
+
+priv fn teste_analise_perto(a:f32,b:f32,erro:f32)->bool {std.f32.abs(a-b)<erro}
+
+test "grão de tabuleiro analítico, região mínima e razões" {
+    let p=teste_analise_foto(20,20,50,255)
+    for y in 0..20 {
+        for x in 0..20 {
+            if (x+y)%2==0 {
+                for c in 0..3 {p[(y*20+x)*4+c]=66}
+            }
+        }
+    }
+    if analise_grao(p,20,20,0.0,0.0,1.0,1.0) is .Some(r) {
+        assert teste_analise_perto(r.luma,0.0877055,0.000001)
+        assert r.croma<0.000001
+    } else {assert false}
+    assert analise_grao(p,20,20,0.26,0.0,1.0,1.0) is .None
+    assert analise_grao([0,0,0,255],20,20,0.0,0.0,1.0,1.0) is .None
+    assert analise_razao(0.01,0.008) is .Some
+    assert analise_razao(1.0,0.000001) is .None
+    assert !analise_razao_fora(.Some(0.8)) && !analise_razao_fora(.Some(1.25))
+    assert analise_razao_fora(.Some(1.251)) && analise_razao_fora(.None)
+}
+
+test "pedido usa denominador integral, grade comum e limiar maior que dois" {
+    let a=teste_analise_foto(8,8,100,100)
+    let b=teste_analise_foto(4,4,102,255)
+    for y in 0..2 {
+        for x in 0..2 {
+            for c in 0..3 {b[(y*4+x)*4+c]=103}
+        }
+    }
+    let caixa=AnaliseCaixa {x:0.0,y:0.0,w:0.5,h:0.25}
+    assert (analise_pedido(a,8,8,b,4,4,.None) ?? -1.0)==0.25
+    assert (analise_pedido(a,8,8,b,4,4,.Some(caixa)) ?? -1.0)==0.125
+    assert (analise_pedido(a,8,8,b,4,4,.Some(AnaliseCaixa {w:0.5,h:0.5})) ?? -1.0)==0.0
+    assert analise_pedido(a,8,8,b,4,5,.None) is .None
+    assert !analise_pedido_alerta(0.0005) && analise_pedido_alerta(0.00051)
+}
+
+test "grade compartilhada e tremor excluem opacos e binário puro" {
+    let a=analise_grade(teste_analise_foto(32,18,40,80),32,18)
+    let b=analise_grade(teste_analise_foto(32,18,40,100),32,18)
+    let c=analise_grade(teste_analise_foto(32,18,40,255),32,18)
+    assert a.w==256 && a.h==144 && a.luma.len()==36864 && a.alfa.len()==36864
+    assert a.luma[123]==10280 && a.alfa[123]==20560 && b.alfa[123]==25700
+    assert (analise_tremor(a.alfa,b.alfa) ?? -1.0)==20.0
+    assert c.alfa.len()==0 && analise_tremor(a.alfa,c.alfa) is .None
+    assert (analise_tremor([0,65535,1310,0],[65535,0,0,64225]) ?? -1.0)==127.5
+    assert analise_mediana([4.0,2.0,1.0,3.0])==3.0
+    assert analise_mediana([])==0.0
+    assert !analise_matte_salto(0.5,0.1) && !analise_matte_salto(3.0,1.0) && analise_matte_salto(3.01,1.0)
+}
+
+priv fn teste_analise_forma(x:i32,y:i32)->u8 {
+    let dx=x-22
+    let dy=y-26
+    let disco:u8=if dx*dx+dy*dy<121 {78} else {0}
+    let rect:u8=if x>39 && x<62 && y>30 && y<38 {49} else {0}
+    50+disco+rect
+}
+
+priv fn teste_analise_mini(dx:i32,dy:i32,brilho:u8,textura:bool)->Vec<u16> {
+    let v:Vec<u16>=[]
+    for y in 0..48 {
+        for x in 0..80 {
+            let detalhe=if textura && (x+y)%2==0 {16} else {0}
+            let valor=teste_analise_forma(x.to_i32()-dx,y.to_i32()-dy)+brilho+detalhe
+            v.push(valor.to_u16()*257)
+        }
+    }
+    move v
+}
+
+test "fervura separa câmera, brilho global, textura e mapa" {
+    let a=teste_analise_mini(0,0,0,false)
+    let b=teste_analise_mini(3,-2,0,false)
+    let c=teste_analise_mini(0,0,0,true)
+    if analise_fervura(80,48,a,b) is .Some(f) {
+        assert f.dx==3 && f.dy==-2
+        assert f.fervura<0.00001 && f.morph<0.00001
+        assert f.mapa.len()==288
+    } else {assert false}
+    if analise_fervura(80,48,a,c) is .Some(f) {
+        assert f.dx==0 && f.dy==0
+        assert teste_analise_perto(f.fervura,7.68,0.001) && teste_analise_perto(f.morph,0.32,0.001)
+        assert f.mapa[0]==0.0 && f.mapa[100]>7.0
+    } else {assert false}
+    let constante_a:Vec<u16>=Vec.filled(80*48,50*257)
+    let constante_b:Vec<u16>=Vec.filled(80*48,70*257)
+    if analise_fervura(80,48,constante_a,constante_b) is .Some(f) {
+        assert f.dx==0 && f.dy==0 && f.fervura==0.0 && f.morph==0.0
+    } else {assert false}
+    assert analise_fervura(0,48,a,c) is .None
+    assert analise_fervura(80,48,a,[]) is .None
+}
+
+priv fn teste_analise_ref(dx:i32,dy:i32,brilho:u8)->Vec<u8> {
+    let p:Vec<u8>=[]
+    for y in 0..96 {
+        for x in 0..128 {
+            let v=teste_analise_forma(x.to_i32()-dx,y.to_i32()-dy)
+            p.push(v+brilho)
+            p.push(v+brilho*2)
+            p.push(v+brilho*3)
+            p.push(255)
+        }
+    }
+    move p
+}
+
+test "contra first-last recupera deslocamento assinado, cor RGB e forma" {
+    let a=teste_analise_ref(5,-2,10)
+    let r=teste_analise_ref(0,0,0)
+    if analise_contra(a,128,96,r,128,96) is .Some(n) {
+        assert teste_analise_perto(n.dx,5.0/128.0,0.00001)
+        assert teste_analise_perto(n.dy,-2.0/96.0,0.00001)
+        assert teste_analise_perto(n.r,30.0,0.001)
+        assert teste_analise_perto(n.g,20.0,0.001)
+        assert teste_analise_perto(n.b,10.0,0.001)
+        assert n.forma>0.99 && n.forma<1.001
+    } else {assert false}
+    assert analise_contra(a,0,96,r,128,96) is .None
+}
+

@@ -1,0 +1,313 @@
+namespace motor
+
+pub extern service BarraWin {
+    fn salvar(dc: u64) -> i32 = "SaveDC";
+    fn restaurar(dc: u64, estado: i32) -> i32 = "RestoreDC";
+    fn pincel(cor: u32) -> u64 = "CreateSolidBrush";
+    fn selecionar(dc: u64, objeto: u64) -> u64 = "SelectObject";
+    fn apagar(objeto: u64) -> i32 = "DeleteObject";
+    fn preencher(dc: u64, x: i32, y: i32, largura: i32, altura: i32, operacao: u32) -> i32 = "PatBlt";
+    fn fonte(altura: i32, largura: i32, escape: i32, orientacao: i32, peso: i32, italico: u32, sublinhado: u32, riscado: u32, charset: u32, precisao: u32, recorte: u32, qualidade: u32, familia: u32, @ptr nome: [u16]) -> u64 = "CreateFontW";
+    fn fundo(dc: u64, modo: i32) -> i32 = "SetBkMode";
+    fn cor_texto(dc: u64, cor: u32) -> u32 = "SetTextColor";
+    fn texto(dc: u64, @ptr texto: [u16], tamanho: i32, @ptr mut rect: [i32], formato: u32) -> i32 = "DrawTextW";
+    fn largura_texto(dc: u64, @ptr texto: [u16], tamanho: i32, @ptr mut medida: [i32]) -> i32 = "GetTextExtentPoint32W";
+    fn poligono(dc: u64, @ptr pontos: [i32], tamanho: i32) -> i32 = "Polygon";
+    fn objeto_padrao(indice: i32) -> u64 = "GetStockObject";
+}
+
+// COLORREF usa 0x00BBGGRR. Cores da Sala escura, work/base/src/tema.rs.
+priv const BARRA_MOLDURA: u32 = 0x1a1a1a
+priv const BARRA_LINHA: u32 = 0x262626
+priv const BARRA_ATIVO: u32 = 0x383838
+priv const BARRA_TEXTO: u32 = 0xc8c8c8
+priv const BARRA_FORTE: u32 = 0xeeeeee
+priv const BARRA_FRACO: u32 = 0x9a9a9a
+priv const BARRA_TRILHO: u32 = 0x2a2a2a
+priv const BARRA_AGULHA: u32 = 0xf2f2f2
+priv const BARRA_AMBAR: u32 = 0x4fa6d6
+
+priv fn barra_utf16(texto: str) -> Vec<u16> {
+    let resultado: Vec<u16> = []
+    for letra in texto.chars() {
+        if letra <= 65535 {
+            resultado.push(letra.to_u16())
+        } else {
+            let par = letra - 65536
+            resultado.push((55296 + par / 1024).to_u16())
+            resultado.push((56320 + par % 1024).to_u16())
+        }
+    }
+    resultado
+}
+
+priv fn barra_fonte(nome: str, altura: i32) -> u64 needs { BarraWin } {
+    let face = barra_utf16(nome)
+    face.push(0)
+    BarraWin.fonte(-altura, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, face)
+}
+
+priv fn barra_ret(dc: u64, cor: u32, x: i32, y: i32, largura: i32, altura: i32) needs { BarraWin } {
+    if largura <= 0 || altura <= 0 { return }
+    let pincel = BarraWin.pincel(cor)
+    if pincel == 0 { return }
+    let anterior = BarraWin.selecionar(dc, pincel)
+    if anterior != 0 {
+        let _resultado = BarraWin.preencher(dc, x, y, largura, altura, 0x00f00021)
+        let _restaurado = BarraWin.selecionar(dc, anterior)
+    }
+    let _apagado = BarraWin.apagar(pincel)
+}
+
+priv fn barra_texto(dc: u64, texto: str, cor: u32, x: i32, y: i32, largura: i32, altura: i32, estilo: u32) needs { BarraWin } {
+    if texto.is_empty() || largura <= 0 { return }
+    let letras = barra_utf16(texto)
+    let limites: Vec<i32> = [x, y, x + largura, y + altura]
+    let _anterior = BarraWin.cor_texto(dc, cor)
+    // Linha única, centro vertical e ampersand literal.
+    let _altura = BarraWin.texto(dc, letras, letras.len().to_i32(), mut limites, 0x824 | estilo)
+}
+
+priv fn barra_medir(dc: u64, texto: str) -> i32 needs { BarraWin } {
+    let letras = barra_utf16(texto)
+    let medida: Vec<i32> = [0, 0]
+    let ok = BarraWin.largura_texto(dc, letras, letras.len().to_i32(), mut medida)
+    if ok == 0 { return std.i32.MAX }
+    medida[0]
+}
+
+priv fn barra_nome(dc: u64, nome: str, largura: i32) -> str needs { BarraWin } {
+    if barra_medir(dc, nome) <= largura { return nome.clone() }
+    let menor: u64 = 0
+    let maior = nome.len() - 1
+    let resultado = "…"
+    while menor <= maior {
+        let guarda = menor + (maior - menor) / 2
+        let esquerda = nome.floor_char_boundary(guarda / 2)
+        let direita = nome.floor_char_boundary(nome.len() - (guarda - guarda / 2))
+        let candidato = "${nome[0..esquerda]}…${nome[direita..nome.len()]}"
+        if barra_medir(dc, candidato) <= largura {
+            resultado = candidato
+            menor = guarda + 1
+        } else {
+            if guarda == 0 { break }
+            maior = guarda - 1
+        }
+    }
+    resultado
+}
+
+priv fn barra_play(dc: u64, y: i32, tocando: bool) needs { BarraWin } {
+    if tocando {
+        barra_ret(dc, BARRA_TEXTO, 15, y - 6, 3, 12)
+        barra_ret(dc, BARRA_TEXTO, 21, y - 6, 3, 12)
+        return
+    }
+    let pincel = BarraWin.pincel(BARRA_TEXTO)
+    if pincel == 0 { return }
+    let anterior = BarraWin.selecionar(dc, pincel)
+    if anterior != 0 {
+        let caneta = BarraWin.selecionar(dc, BarraWin.objeto_padrao(8))
+        let pontos: Vec<i32> = [16, y - 6, 26, y, 16, y + 6]
+        let _resultado = BarraWin.poligono(dc, pontos, 3)
+        if caneta != 0 {
+            let _caneta = BarraWin.selecionar(dc, caneta)
+        }
+        let _pincel = BarraWin.selecionar(dc, anterior)
+    }
+    let _apagado = BarraWin.apagar(pincel)
+}
+
+priv fn barra_dois(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn barra_tempo(indice: u64, fps: f64) -> str {
+    let segundos_f = indice.to_f64() / fps
+    if segundos_f >= 18446744073709551616.0 { return "—" }
+    let segundos = segundos_f.to_u64()
+    let base_f = std.f64.ceil(segundos.to_f64() * fps)
+    let quadros = if base_f >= indice.to_f64() { 0 } else { indice - base_f.to_u64() }
+    "${barra_dois(segundos / 60)}:${barra_dois(segundos % 60)}.${barra_dois(quadros)}"
+}
+
+priv fn barra_tres(n: u64) -> str {
+
+    if n < 10 { return "00$n" }
+    if n < 100 { return "0$n" }
+    "$n"
+}
+
+priv fn barra_exposicao(stops: f64) -> str {
+    if stops != stops || std.f64.abs(stops) >= 100.0 { return "—" }
+    let n = std.f64.round(std.f64.abs(stops) * 100.0).to_u64()
+    let sinal = if stops == 0.0 { "±" } else if stops < 0.0 { "−" } else { "+" }
+    "$sinal${n / 100}.${barra_dois(n % 100)}"
+}
+
+priv fn barra_fps(fps: f64) -> str {
+    if fps <= 0.0 || fps != fps || fps > 1000.0 { return "— fps" }
+    let n = std.f64.round(fps * 1000.0).to_u64()
+    if n % 1000 == 0 { return "${n / 1000} fps" }
+    "${n / 1000}.${barra_tres(n % 1000)} fps"
+}
+
+priv fn barra_janela(d: u64, w: i32) needs { BarraWin } {
+    barra_ret(d, BARRA_FRACO, w - 115, 17, 10, 1)
+    barra_ret(d, BARRA_FRACO, w - 71, 12, 10, 1)
+    barra_ret(d, BARRA_FRACO, w - 71, 21, 10, 1)
+    barra_ret(d, BARRA_FRACO, w - 71, 13, 1, 8)
+    barra_ret(d, BARRA_FRACO, w - 62, 13, 1, 8)
+    let pincel = BarraWin.pincel(BARRA_FRACO)
+    if pincel == 0 { return }
+    let anterior = BarraWin.selecionar(d, pincel)
+    if anterior != 0 {
+        for i in 0..11 {
+            let x = i.to_i32()
+            let _a = BarraWin.preencher(d, w - 27 + x, 12 + x, 1, 1, 0x00f00021)
+            let _b = BarraWin.preencher(d, w - 17 - x, 12 + x, 1, 1, 0x00f00021)
+        }
+        let _pincel = BarraWin.selecionar(d, anterior)
+    }
+    let _apagado = BarraWin.apagar(pincel)
+}
+
+priv fn barra_topo(dc: u64, w: i32, nome: str, canal: u64, stops: f64, mono: u64, cor_tela:str) needs { BarraWin } {
+    barra_janela(dc, w)
+    barra_texto(dc, "?", BARRA_FRACO, w - 171, 0, 24, 34, 1)
+    if nome.is_empty() { return }
+    let nome_fim = if w >= 560 { w - 545 } else if w >= 400 { w - 382 } else { w - 177 }
+    let espaco_nome = nome_fim - 12
+    if espaco_nome > 0 {
+        barra_texto(dc, barra_nome(dc, nome, espaco_nome), BARRA_FORTE, 12, 0, espaco_nome, 34, 0)
+    }
+    if w < 400 { return }
+    if w >= 560 {
+        let rotulos: Vec<str> = ["RGB", "R", "G", "B", "A", "L"]
+        for i in 0..6 {
+            let x = if i == 0 { w - 537 } else { w - 502 + (i.to_i32() - 1) * 24 }
+            let largura = if i == 0 { 34 } else { 24 }
+            if canal == i { barra_ret(dc, BARRA_ATIVO, x, 6, largura, 22) }
+            let cor = if canal == i { BARRA_FORTE } else { BARRA_FRACO }
+            barra_texto(dc, rotulos[i], cor, x, 0, largura, 34, 1)
+        }
+    }
+    barra_texto(dc, "diag", BARRA_FRACO, w - 371, 0, 41, 34, 1)
+    let longo=barra_medir(dc,cor_tela)>53
+    barra_texto(dc,cor_tela,BARRA_TEXTO,if longo {w-260} else {w-254},0,if longo {84} else {53},34,1)
+    let alterado = stops != 0.0 && stops == stops
+    if alterado { barra_ret(dc, BARRA_ATIVO, w - 311, 6, 48, 22) }
+    if mono != 0 {
+        let _proporcional = BarraWin.selecionar(dc, mono)
+    }
+    barra_texto(dc, barra_exposicao(stops), if alterado { BARRA_AMBAR } else { BARRA_FRACO }, w - 311, 0, 48, 34, 1)
+}
+
+priv fn barra_marcas_qc(dc: u64, y: i32, esquerda: i32, direita: i32, total: u64, alertas: [u64]) needs { BarraWin } {
+    let ultimo_x = esquerda - 1
+    for alerta in alertas {
+        if alerta >= total { break }
+        let x = barra_x_quadro(alerta, total, esquerda, direita)
+        if x == ultimo_x { continue }
+        barra_ret(dc, BARRA_AMBAR, x, y - 12, 2, 5)
+        ultimo_x = x
+    }
+}
+
+priv fn barra_suspeito(atual: u64, alertas: [u64]) -> bool {
+    let inicio: u64 = 0
+    let fim = alertas.len
+    while inicio < fim {
+        let meio = inicio + (fim - inicio) / 2
+        let alerta = alertas[meio]
+        if alerta == atual { return true }
+        if alerta < atual { inicio = meio + 1 } else { fim = meio }
+    }
+    false
+}
+
+priv fn barra_dica_qc(dc: u64, h: i32, largura: i32, ordinal: u64, suspeito: bool,en:bool) needs { BarraWin } {
+    if largura <= 0 { return }
+    let estado = if suspeito { traduz(en,"Quadro $ordinal suspeito","Frame $ordinal flagged") } else { traduz(en,"Quadro $ordinal   Alertas de QC","Frame $ordinal   QC alerts") }
+    let completa = traduz(en,"$estado    F7 anterior    F8 próximo","$estado    F7 previous    F8 next")
+    let curta = "$estado   F7/F8"
+    let compacta = if suspeito { traduz(en,"Suspeito   F7/F8","Flagged   F7/F8") } else { traduz(en,"Alertas   F7/F8","Alerts   F7/F8") }
+    let minima = if suspeito { traduz(en,"Suspeito","Flagged") } else { "F7/F8" }
+    let texto = if barra_medir(dc, completa) <= largura { completa }
+        else if barra_medir(dc, curta) <= largura { curta }
+        else if barra_medir(dc, compacta) <= largura { compacta }
+        else if barra_medir(dc, minima) <= largura { minima }
+        else { return }
+    barra_texto(dc, texto, if suspeito { BARRA_AMBAR } else { BARRA_TEXTO }, 12, h - 54, largura, 22, 0)
+}
+
+priv fn barra_rodape(dc: u64, w: i32, h: i32, atual: u64, total: u64, fps: f64, tocando: bool, pequena: u64, mono: u64, alertas: [u64],s:Estado,n:u64) needs { BarraWin } {
+    if total == 0 { return }
+    let y = h - 16
+    let fps_ok = fps > 0.0 && fps <= 1000.0
+    if pequena != 0 { let _pequena = BarraWin.selecionar(dc, pequena) }
+    if fps_ok {
+        barra_texto(dc, barra_fps(fps), BARRA_FRACO, w - 112, h - 56, 100, 24, 2)
+    }
+    if total <= 1 { return }
+    barra_play(dc, y, tocando)
+    let quadro = if atual < total { atual } else { total - 1 }
+    let tempo = if s.editar_numero {"${s.digitos}_"} else if s.em_quadros {"$n"} else if fps_ok { barra_tempo(quadro, fps) } else { "$quadro" }
+    if mono != 0 { let _mono = BarraWin.selecionar(dc, mono) }
+    barra_texto(dc, tempo, BARRA_FORTE, 46, h - 32, 64, 32, 0)
+    if pequena != 0 { let _pequena = BarraWin.selecionar(dc, pequena) }
+    let esquerda = UI_TRILHO_INICIO
+    let direita = ui_trilho_fim_tela(w)
+    if direita <= esquerda { return }
+    let fim = if s.em_quadros {"$total"} else if fps_ok { barra_tempo(total, fps) } else { "${total - 1}" }
+    let inicio = if s.em_quadros {"1"} else if fps_ok { "00:00.00" } else { "0" }
+    barra_texto(dc, inicio, BARRA_FRACO, 112, h - 32, esquerda - 122, 32, 2)
+    barra_texto(dc, fim, BARRA_FRACO, direita + 10, h - 32, 61, 32, 0)
+    barra_ret(dc, BARRA_TRILHO, esquerda, y - 2, direita - esquerda, 4)
+    if s.ini!=0 || s.fim+1!=total {
+        let xi=barra_x_quadro(s.ini,total,esquerda,direita)
+        let xf=barra_x_quadro(s.fim,total,esquerda,direita)
+        barra_ret(dc,BARRA_AMBAR,xi,y-2,xf-xi+1,4)
+        barra_ret(dc,BARRA_AMBAR,xi,y-6,2,12)
+        barra_ret(dc,BARRA_AMBAR,xf,y-6,2,12)
+    }
+    if alertas.len > 0 { barra_marcas_qc(dc, y, esquerda, direita, total, alertas) }
+    barra_ret(dc, BARRA_AGULHA, barra_x_quadro(quadro, total, esquerda, direita), y - 7, 2, 14)
+}
+
+
+// alertas contém os índices base zero em ordem crescente e sem duplicatas.
+pub fn barras(dc: u64, w: i32, h: i32, nome: str, atual: u64, total: u64, fps: f64, tocando: bool, canal: u64, stops: f64, iw:i32, ih:i32, escala:u64, alertas: [u64], pixel:Option<PixelVisor>, cor_tela:str,s:Estado,n:u64) needs { BarraWin } {
+    if dc == 0 || w <= 0 || h < 90 { return }
+    let estado = BarraWin.salvar(dc)
+    if estado == 0 { return }
+    let _modo = BarraWin.fundo(dc, 1)
+    let normal = barra_fonte("Segoe UI", 13)
+    let mono = barra_fonte("Consolas", 13)
+    let pequena = barra_fonte("Consolas", 11)
+    if normal != 0 { let _normal = BarraWin.selecionar(dc, normal) }
+    barra_ret(dc, BARRA_MOLDURA, 0, 0, w, 34)
+    barra_ret(dc, BARRA_MOLDURA, 0, h - 56, w, 56)
+    barra_ret(dc, BARRA_LINHA, 0, 0, w, 1)
+    barra_topo(dc, w, nome, canal, stops, mono, cor_tela)
+    if mono != 0 { let _mono = BarraWin.selecionar(dc, mono) }
+    barra_rodape(dc, w, h, atual, total, fps, tocando, pequena, mono, alertas,s,n)
+    if total > 0 {
+        if pequena != 0 {let _ = BarraWin.selecionar(dc,pequena)}
+        barra_ret(dc,BARRA_MOLDURA,w-260,h-54,260,22)
+        let dim = if iw==0 || ih==0 {barra_fps(fps)} else {"${iw}×${ih}  ${barra_fps(fps)}  $escala%"}
+        barra_texto(dc,dim,BARRA_FRACO,w-260,h-54,248,22,2)
+        if pixel is .Some(p) && alertas.len == 0 {visor_barra_pixel(dc,w,h,p)}
+        if alertas.len > 0 {
+            let largura = w - 40 - std.num.min(248, barra_medir(dc, dim))
+            let quadro = if atual < total { atual } else { total - 1 }
+            if normal != 0 { let _normal = BarraWin.selecionar(dc, normal) }
+            barra_dica_qc(dc, h, largura, quadro + 1, barra_suspeito(quadro, alertas),s.idioma_en)
+        }
+    }
+    let _resultado = BarraWin.restaurar(dc, estado)
+    if normal != 0 { let _apagada = BarraWin.apagar(normal) }
+    if mono != 0 { let _apagada = BarraWin.apagar(mono) }
+    if pequena != 0 { let _apagada = BarraWin.apagar(pequena) }
+}
+

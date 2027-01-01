@@ -1,0 +1,156 @@
+namespace motor
+
+priv extern service LinhagemWin {
+    fn hora(@ptr mut campos:[u16]) = "GetLocalTime";
+}
+
+@derive(std.Json)
+priv struct VereditoPulse {
+    arquivo:str, veredito:str, data:str, por:str="pulse",
+    @std.Json(omit_empty) nota:str="",
+}
+
+priv fn linhagem_data()->str needs {LinhagemWin} {
+    let campos:Vec<u16>=Vec.filled(8,0)
+    LinhagemWin.hora(mut campos)
+    let mes=barra_dois(campos[1].to_u64())
+    let dia=barra_dois(campos[3].to_u64())
+    let hora=barra_dois(campos[4].to_u64())
+    let min=barra_dois(campos[5].to_u64())
+    let seg=barra_dois(campos[6].to_u64())
+    "${campos[0]}-$mes-${dia}T$hora:$min:$seg"
+}
+
+priv fn linhagem_regular(path:str)->bool needs {std.sys.Fs} {
+    try {std.sys.Fs.stat(path)?.kind is .File} catch {std.sys.IoError {..}=>false}
+}
+
+priv fn linhagem_raiz(arquivo:str)->str needs {std.sys.Fs} {
+    let pasta=feedback_raiz(arquivo)
+    for _ in 0..6 {
+        if pasta.is_empty() {break}
+        if linhagem_regular(std.path.join_in(.Windows,pasta,"_board.jsonl")) ||
+            linhagem_regular(std.path.join_in(.Windows,pasta,"_LINHAGEM.json")) {return pasta}
+        let pai=feedback_raiz(pasta)
+        if pai==pasta {break}
+        pasta=pai
+    }
+    ""
+}
+
+priv fn json_campo(v:std.json.Value,chave:str)->std.json.Value {v.get(chave) ?? .Null}
+priv fn json_texto(v:std.json.Value,chave:str)->str {
+    if v.get_view(chave) is .Some(c) {return c.as_str() ?? ""}
+    ""
+}
+
+priv struct CaminhosLinhagem {nome:str, rel:str, absoluto:str}
+
+priv fn linhagem_alvo(valor:str,alvo:CaminhosLinhagem)->bool {
+    let caminho=valor.replace("\\","/")
+    caminho==alvo.nome || caminho==alvo.rel || caminho==alvo.absoluto
+}
+
+priv fn linhagem_nos(v:std.json.Value,alvo:CaminhosLinhagem,estado:str,nota:str)->(std.json.Value,u64) {
+    let qtd:u64=0
+    match v {
+        .List {items}=>{
+            let novos=std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                let (item,n)=linhagem_nos(items.get(i),alvo,estado,nota)
+                novos.push(move item)
+                qtd+=n
+            }
+            (.List {items:move novos},qtd)
+        },
+        .Object {keys,values}=>{
+            let bate=linhagem_alvo(json_texto(v,"arquivo"),alvo) ||
+                linhagem_alvo(json_texto(v,"caminho"),alvo)
+            let chaves=std.buf.new<str>()
+            let novos=std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                let chave=keys.get(i)
+                if bate && (chave=="estado" || (chave=="nota" && !nota.is_empty())) {continue}
+                chaves.push(chave.clone())
+                if chave=="nos" || chave=="nodes" {
+                    let (item,n)=linhagem_nos(values.get(i),alvo,estado,nota)
+                    novos.push(move item)
+                    qtd+=n
+                } else {novos.push(values.get(i).clone())}
+            }
+            if bate {
+                qtd+=1
+                chaves.push("estado")
+                novos.push(.Str {value:estado.clone()})
+                if !nota.is_empty() {
+                    chaves.push("nota")
+                    novos.push(.Str {value:nota.clone()})
+                }
+            }
+            (.Object {keys:move chaves,values:move novos},qtd)
+        },
+        _=>(v.clone(),0),
+    }
+}
+
+priv fn linhagem_nova_linha(board:str)->str needs {std.sys.Fs} {
+    let n=try {std.sys.Fs.stat(board)?.len} catch {std.sys.IoError {..}=>0}
+    if n==0 {return ""}
+    try {
+        let fd=std.sys.Fs.open(board,.ReadNonBlockNoFollow)?
+        defer {let _=std.sys.Fs.close(move fd) ?? ()}
+        let b=std.bytes.Bytes.new()
+        let lidos=std.sys.Fs.read_at(fd,n-1,1,mut b)?
+        if lidos==1 && b.view_of()[0]==10 {""} else {"\n"}
+    } catch {std.sys.IoError {..}=>"\n"}
+}
+
+priv fn linhagem_anexar(board:str,registro:str)->bool needs {std.sys.Fs} {
+    try {
+        if std.sys.Fs.exists(board)? && !linhagem_regular(board) {return false}
+        let prefixo=linhagem_nova_linha(board)
+        let fd=std.sys.Fs.open(board,.Append)?
+        defer {let _=std.sys.Fs.close(move fd) ?? ()}
+        std.sys.Fs.write_all(fd,"$prefixo$registro\n")?
+        true
+    } catch {std.sys.IoError {..}=>false}
+}
+
+priv fn linhagem_veredito(arquivo:str,aprovado:bool,nota:str)->str needs {std.sys.Fs,LinhagemWin} {
+    if arquivo.is_empty() {return "Nada aberto para marcar veredito."}
+    let raiz=linhagem_raiz(arquivo)
+    if raiz.is_empty() {return "Nenhum board ou arquivo de linhagem acima desta mídia."}
+    let nome=std.path.file_name_view_in(.Windows,arquivo) ?? ""
+    let rel=std.path.relative_in(.Windows,raiz,arquivo).replace("\\","/")
+    let absoluto=arquivo.replace("\\","/")
+    let estado=if aprovado {"aprovado"} else {"reprovado"}
+    let texto=nota.trim()
+    let linhagem=std.path.join_in(.Windows,raiz,"_LINHAGEM.json")
+    let antes=""
+    let depois=""
+    if std.sys.Fs.exists(linhagem) ?? false {
+        antes=feedback_ler(linhagem,16777216) ?? return "Não foi possível ler _LINHAGEM.json. Veredito não gravado."
+        let doc=std.json.Value.parse(antes) ?? return "_LINHAGEM.json inválido. Veredito não gravado."
+        let (novo,qtd)=linhagem_nos(doc,CaminhosLinhagem {nome:nome.to_owned(),rel:rel.clone(),absoluto:absoluto.clone()},estado,texto)
+        if qtd>0 {depois=std.json.encode_pretty(novo)}
+    }
+    let registro=std.json.encode(VereditoPulse {arquivo:rel,veredito:estado.clone(),data:linhagem_data(),nota:texto})
+    let board=std.path.join_in(.Windows,raiz,"_board.jsonl")
+    if !linhagem_anexar(board,registro) {return "Não foi possível gravar o veredito em _board.jsonl."}
+    if depois.is_empty() {return "$estado: $nome (board)"}
+    if feedback_ler(linhagem,16777216) != .Some(antes) {return "Veredito no board. _LINHAGEM.json mudou durante a operação."}
+    let ok=try {std.sys.Fs.write_atomic(linhagem,depois)?;true} catch {std.sys.IoError {..}=>false}
+    if ok {"$estado: $nome (board + linhagem)"} else {"Veredito no board. Falha ao atualizar _LINHAGEM.json."}
+}
+
+test "veredito preserva campos e atualiza apenas nós da mídia selecionada" {
+    let doc=std.json.Value.parse("{\"extra\":42,\"nos\":[{\"arquivo\":\"a\\\\v001.png\",\"estado\":\"pendente\",\"meta\":{\"x\":1}},{\"arquivo\":\"b/v001.png\",\"estado\":\"pendente\"}],\"nodes\":[{\"caminho\":\"v001.png\"}]}")?
+    let (novo,qtd)=linhagem_nos(doc,CaminhosLinhagem {nome:"v001.png",rel:"a/v001.png",absoluto:"G:/a/v001.png"},"aprovado","borda limpa")
+    assert qtd==2
+    let itens=json_campo(novo,"nos")
+    let primeiro=itens.at(0)?
+    assert json_texto(primeiro,"estado")=="aprovado" && json_texto(primeiro,"nota")=="borda limpa"
+    assert json_campo(json_campo(primeiro,"meta"),"x").as_i64()==.Some(1)
+    assert json_texto(itens.at(1)?,"estado")=="pendente"
+    assert json_campo(novo,"extra").as_i64()==.Some(42)
+}

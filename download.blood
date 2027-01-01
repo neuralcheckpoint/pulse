@@ -1,0 +1,114 @@
+namespace motor
+
+priv struct DownloadJob {
+    handle:u64=0,
+    peca:str="",
+    feitos:u64=0,
+    total:u64=0,
+    resultado:str="",
+    falha:str="",
+    linha:Vec<u8>=[],
+}
+
+priv fn download_peca(codigo:u64)->str {
+    match codigo {
+        MENU_BAIXAR_FFMPEG=>"ffmpeg",
+        MENU_BAIXAR_OCIO=>"ocio",
+        _=>"",
+    }
+}
+
+priv fn download_nome(peca:str)->str {
+    if peca=="ffmpeg" {"FFmpeg"} else {"OpenColorIO"}
+}
+
+priv fn download_iniciar(mut job:DownloadJob,peca:str,en:bool)->str needs {VideoWin,std.sys.Env,std.sys.Fs} {
+    if job.handle!=0 {return traduz(en,"Já há um download em andamento.","A download is already running.")}
+    let pasta=std.path.parent_in(.Windows,mcp_exe()) ?? ""
+    let script=std.path.join_in(.Windows,pasta,"dependencias.py")
+    if pasta.is_empty() || !arquivo_serie(script) {
+        return traduz(en,"dependencias.py precisa estar ao lado do Pulse.","Keep dependencias.py next to Pulse.")
+    }
+    let env=std.sys.Env.var("PATH") ?? ""
+    for dir in env.split(";") {
+        if dir.len()<3 || dir.byte(1)!=58 || (dir.byte(2)!=92 && dir.byte(2)!=47) {continue}
+        let python=std.path.join_in(.Windows,dir,"python.exe")
+        if !arquivo_serie(python) {continue}
+        let handle=video_spawn(python,["-I","-B","-X","utf8",script.clone(),"--player",peca.clone()])
+        if handle!=0 {
+            job=DownloadJob {handle,peca:peca.clone()}
+            return ""
+        }
+    }
+    traduz(en,"Não foi possível iniciar o instalador. Confira o Python no PATH.","Could not start the installer. Check Python on PATH.")
+}
+
+priv fn download_ler(mut job:DownloadJob,bloco:[u8])->bool {
+    let mudou=false
+    for byte in bloco {
+        if byte!='\n' {
+            if job.linha.len()<4096 {job.linha.push(byte)}
+            continue
+        }
+        let linha=std.text.from_utf8_slice(job.linha.view_of()) ?? ""
+        job.linha.clear()
+        let itens=linha.trim().split("\t")
+        if itens.len()==3 && itens[0]=="progresso" {
+            job.feitos=std.num.parse_u64(itens[1]) ?? job.feitos
+            job.total=std.num.parse_u64(itens[2]) ?? job.total
+            mudou=true
+        } else if itens.len()==1 && itens[0]=="pronto" {
+            job.resultado="pronto"
+        } else if itens.len()==2 && itens[0]=="erro" {
+            job.resultado="erro"
+            job.falha=itens[1].clone()
+        }
+    }
+    mudou
+}
+
+priv fn download_atualizar(mut job:DownloadJob)->bool needs {VideoWin} {
+    if job.handle==0 {return false}
+    let termino=video_saida(job.handle)
+    let bloco:Vec<u8>=Vec.filled(2048,0)
+    let n=video_pipe_disponivel(job.handle,mut bloco)
+    if n!=0 {return download_ler(mut job,bloco.view_of()[0..n])}
+    let .Some(ok)=termino else {return false}
+    fechar_video(job.handle)
+    job.handle=0
+    if !ok || job.resultado!="pronto" {job.resultado="erro"}
+    true
+}
+
+priv fn download_texto(job:DownloadJob,en:bool)->str {
+    let nome=download_nome(job.peca)
+    if job.handle==0 {
+        if job.resultado=="pronto" {
+            return traduz(en,"$nome pronto. Reabra a mídia para usar.","$nome ready. Reopen the media to use it.")
+        }
+        if !job.falha.is_empty() {
+            return traduz(en,"Falha em $nome · ${job.falha}","$nome failed · ${job.falha}")
+        }
+        return traduz(en,"Não foi possível instalar $nome.","Could not install $nome.")
+    }
+    if job.total>0 && job.feitos>=job.total {
+        return traduz(en,"Verificando pacote de $nome…","Checking $nome package…")
+    }
+    let mb=job.feitos/1000000
+    let progresso=if job.total>0 {"$mb/${job.total/1000000} MB"} else {"$mb MB"}
+    traduz(en,"Baixando $nome · $progresso","Downloading $nome · $progresso")
+}
+
+test "download stub parses progress, fragmented terminal error, and ready" {
+    let job=DownloadJob {handle:1,peca:"ffmpeg"}
+    assert download_ler(mut job,std.bytes.of_str("progresso\t5200000\t12000000\nerr"))
+    assert job.feitos==5200000 && job.total==12000000
+    assert download_texto(job,false)=="Baixando FFmpeg · 5/12 MB"
+    assert !download_ler(mut job,std.bytes.of_str("o\tFalha sintética\n"))
+    job.handle=0
+    assert download_texto(job,false)=="Falha em FFmpeg · Falha sintética"
+    let ocio=DownloadJob {peca:"ocio"}
+    assert !download_ler(mut ocio,std.bytes.of_str("pronto\n"))
+    assert download_texto(ocio,true)=="OpenColorIO ready. Reopen the media to use it."
+}
+
