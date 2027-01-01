@@ -1,75 +1,80 @@
 # Pulse
 
-**Revisão de vídeo e sequências EXR para Windows x64**, com comparação de versões, análise de imagem e anotações por quadro. Pulse é o port do [Rolo](https://github.com/neuralcheckpoint/rolo) para Blood.
+**English** · [Português (Brasil)](README.pt-BR.md)
 
-[Baixar a versão para Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [Guia de uso](docs/guia.md) · [Reproduzir as capturas](docs/demo.ps1)
+Review VFX shots on Windows x64. Play video and OpenEXR sequences, compare versions and attach notes to individual frames. Pulse is the [Rolo](https://github.com/neuralcheckpoint/rolo) player ported to Blood.
 
-![Pulse mostrando a imagem sintética Orbits e os scopes RGB à direita](docs/images/scopes.png)
+[Download for Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [User guide in Portuguese](docs/guia.md) · [Reproduce the screenshots](#reproduce-the-screenshots)
 
-## Primeiros passos
+![Pulse displaying a close-up of a mechanical eye in Tears of Steel, with RGB scopes on the right](docs/images/scopes.png)
 
-1. Baixe o ZIP da release e extraia a pasta **Pulse** inteira. Mantenha as DLLs e os scripts junto de `Pulse.exe`.
-2. Abra o executável. Se faltar o FFmpeg, abra **Dependências** e confirme a instalação, ou coloque `ffmpeg.exe` e `ffprobe.exe` no PATH. Para EXR use Python 3.12 com `numpy` e `OpenEXR`. A gestão de cor OCIO usa `opencolorio`.
-3. Solte um vídeo ou o primeiro EXR de uma sequência na janela. **Espaço** toca ou pausa. Use **←** e **→** para conferir um quadro de cada vez e **W** para mostrar os scopes.
-4. Marque entrada e saída com **I** e **O**. Salve com **Ctrl+S**. O arquivo `.pulse.json` guarda referências à mídia, então mantenha os originais no lugar.
+*Shot `04_4b`, frame 139, from [Tears of Steel](https://mango.blender.org/) by Blender Foundation ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).* Press **W** to bring up the scopes. Look for the thin red peaks in the waveform at the position of the illuminated digits.
 
-## Compare duas versões
+## First review
 
-Segure **Shift** ao soltar a segunda versão. Pressione **C** para ligar ou desligar a comparação. **Shift+C** percorre cortina, lado a lado, diferença ampliada e só B.
+1. Download **Pulse-v5-windows-x64.zip** from the release and extract the entire **Pulse** folder. Keep the DLLs and scripts next to `Pulse.exe`.
+2. For video, use **Dependencies** (`Dependências`) to install FFmpeg or put `ffmpeg.exe` and `ffprobe.exe` on your PATH. For EXR, use Python 3.12 with `numpy` and `OpenEXR`. OCIO color management also needs `opencolorio`.
+3. Start `.\Pulse.exe --en` for English controls. Some panels are still in Portuguese. Drop a video or the first EXR onto the window. Press **Space** to play or pause and **←** / **→** to step through frames.
+4. Set in and out points with **I** and **O**. Press **Ctrl+S** to save. The `.pulse.json` session references the original media, so keep it in place.
 
-![Cortina central com a imagem original à esquerda e uma mudança de matiz à direita](docs/images/cortina.png)
+## Compare a camera plate with a cleanup
 
-Na cortina, as duas versões ocupam o mesmo espaço. A divisão vertical revela a mudança de matiz. Para localizar uma alteração pequena, pause e escolha **Diferença ×8** com duas imagens do mesmo tamanho.
+Hold **Shift** while dropping the second version. **C** toggles comparison. **Shift+C** cycles through wipe, side by side, amplified difference and B only.
 
-![Diferença ampliada com o retângulo alterado sobre o fundo preto](docs/images/diferenca.png)
+![Vertical wipe across a practical set, with the green screen and lighting equipment on the left and the isolated set on the right](docs/images/cortina.png)
 
-Nesta segunda comparação, acrescentamos um retângulo translúcido de 100 × 65 pixels ao original. O preto indica pixels iguais nas prévias RGB. Use o leitor de valores lineares para verificar diferenças de precisão em EXR.
+In shot `03_2a`, frame 200, the left side shows the camera plate. The right side shows the cleaned foreground against black. Follow the railing across the wipe, then check the gaps between the bars for leftover green. Both source EXRs are 4096 × 2160.
 
-## Do alerta ao relatório
+## Check motion between frames
 
-| Etapa | Controle | Resultado |
+![Eightfold difference between frames 130 and 131 with a bright moving hand over the console](docs/images/diferenca.png)
+
+Pause on two equally sized images and select **Difference ×8**. Here, frames 130 and 131 of `02_3a` show a hand moving over a console. The fingertips stand out. The thinner outlines around the controls show that other pixels changed too. Black means the RGB previews match. For exact EXR values, use the linear pixel probe.
+
+## From a QC alert to a report
+
+| Task | Shortcut | Result |
 |---|---|---|
-| Localizar alterações | **F4** | Mostra trechos que mudaram em relação à referência. |
-| Filtrar alertas | **F5** ou **Shift+F5** | Agrupa os alertas de QC ou mostra apenas os graves. |
-| Conferir um trecho | **F6**, depois **J** ou **Shift+J** | Abre as miniaturas e navega entre os trechos. |
-| Marcar um detalhe | **D** ou **Shift+D** | Desenha no quadro ou ao longo do intervalo. |
-| Registrar a revisão | **0** → **Gravar relatório** | Salva o checklist em Markdown e uma folha PNG. |
+| Find revisions | **F4** | Lists ranges that changed against the reference. |
+| Filter QC alerts | **F5** or **Shift+F5** | Groups alerts or shows only severe ones. |
+| Inspect a range | **F6**, then **J** or **Shift+J** | Opens thumbnails and steps through ranges. |
+| Annotate | **D** or **Shift+D** | Draws on a frame or across a range. |
+| Save a report | **0** → **Gravar relatório** | Writes a Markdown checklist and a PNG contact sheet. |
 
-O QC roda em segundo plano. Confira a quantidade de quadros analisados antes de fechar o relatório. O áudio pode seguir enquanto o visor pula quadros sob carga. Dois fluxos 4K com scopes, estabilização e QC podem ficar abaixo da taxa original. **F3** mostra as estatísticas e **F2** alterna o modo leve.
+QC runs in the background. Check the analyzed frame count before signing off. With two 4K streams, scopes, stabilization and QC active, the viewer may skip frames while audio continues. **F3** shows playback statistics. **F2** toggles lightweight mode.
 
-A fila visual também abre relatórios JSON existentes. O gerador externo `qc_combinado.py` exigido por `lote.py` para criar novos lotes não acompanha o projeto. O QC integrado ao player funciona sem esse gerador.
+The visual queue reads existing JSON reports. Creating new batches with `lote.py` requires an external script, `qc_combinado.py`, which is not included. The player's built-in QC works independently.
 
-## Demonstração sem mídia externa
+## Reproduce the screenshots
 
-As três capturas vieram do próprio Pulse com imagens geradas pelo filtro Mandelbrot do FFmpeg. Para reproduzi-las, abra o PowerShell na pasta do aplicativo, com FFmpeg no PATH. Escolha uma pasta de demonstração nova.
+*Tears of Steel* © 2012 Blender Foundation · [mango.blender.org](https://mango.blender.org/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) · [Xiph.org](https://media.xiph.org/tearsofsteel/README.txt)
+
+Pulse displays the EXRs as sRGB previews with OCIO disabled. The screenshots show the player UI, a wipe and an amplified difference. [The demo script](docs/demo.ps1) downloads five EXRs from [the Xiph archive](https://media.xiph.org/tearsofsteel/) (about 204 MB), verifies their SHA-256 hashes and captures three PNGs. The EXRs stay on your machine.
+
+Use PowerShell 7 with the EXR dependencies above. From the extracted application folder, save **[the current script](https://raw.githubusercontent.com/neuralcheckpoint/pulse/main/docs/demo.ps1)** as `docs\demo.ps1` first. The original v5 ZIP predates these examples. If you built from the current source, the script is already in place.
 
 ```powershell
+$player = (Resolve-Path .\Pulse.exe).Path
 $demo = (Resolve-Path .\docs\demo.ps1).Path
-New-Item -ItemType Directory .\orbits-demo
-Push-Location .\orbits-demo
-try { & $demo } finally { Pop-Location }
+New-Item -ItemType Directory .\plate-demo -ErrorAction Stop
+Push-Location .\plate-demo
+try { & $demo -Player $player } finally { Pop-Location }
 ```
 
-Para explorar a comparação interativamente depois da demonstração, execute na pasta do aplicativo
+## Build from source
 
-```powershell
-.\Pulse.exe .\orbits-demo\Orbits_v01.png --comparar .\orbits-demo\Orbits_v02.png --modo-comparacao cortina
-```
-
-## Compilar a partir do código
-
-Use Windows x64, PowerShell 7, Git, Python, Windows SDK e as ferramentas de C++ do Visual Studio. O build foi testado com o SDK Blood v0.0.25 e LLVM com Clang, LLD e llvm-ar. Aponte `PULSE_TOOLCHAIN` para uma pasta com `sdk\bin\blood.exe` e `llvm\bin\clang.exe`. Mantenha essa pasta fora do clone.
+On Windows x64, install PowerShell 7, Git, Python, the Windows SDK and Visual Studio C++ build tools. The tested toolchain uses Blood SDK v0.0.25 and LLVM with Clang, LLD and llvm-ar. Set `PULSE_TOOLCHAIN` to a directory outside the clone containing `sdk\bin\blood.exe` and `llvm\bin\clang.exe`.
 
 ```powershell
 $env:PULSE_TOOLCHAIN = 'D:\toolchain'
 pwsh -NoProfile -File .\compilar.ps1
 ```
 
-O script compila os shaders e as bibliotecas nativas, executa os testes Blood, o check e o lint e grava `Pulse.exe`, duas DLLs e `MANIFESTO.sha256` na raiz. O build não instala as dependências.
+The script compiles shaders and native libraries, runs Blood tests, check and lint, and writes `Pulse.exe`, two DLLs and `MANIFESTO.sha256` to the repository root. Install dependencies separately.
 
-| Parte | Arquivos de entrada |
+| Area | Entry points |
 |---|---|
-| Interface e reprodução | [janela.blood](janela.blood), [transporte.blood](transporte.blood), [video.blood](video.blood) |
-| Áudio, fila de leitura e GPU | [audio_pcm.cpp](audio_pcm.cpp), [prefetch.cpp](prefetch.cpp), [gpu.hlsl](gpu.hlsl) |
-| EXR e análises | [exr.py](exr.py), [analises.blood](analises.blood), [revisao.blood](revisao.blood) |
-| Automação local | [pulse_mcp.py](pulse_mcp.py), [guia de uso](docs/guia.md) |
+| UI and playback | [janela.blood](janela.blood), [transporte.blood](transporte.blood), [video.blood](video.blood) |
+| Audio, prefetch and GPU | [audio_pcm.cpp](audio_pcm.cpp), [prefetch.cpp](prefetch.cpp), [gpu.hlsl](gpu.hlsl) |
+| EXR and analysis | [exr.py](exr.py), [analises.blood](analises.blood), [revisao.blood](revisao.blood) |
+| Local automation | [pulse_mcp.py](pulse_mcp.py), [user guide in Portuguese](docs/guia.md) |
