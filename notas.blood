@@ -213,3 +213,26 @@ priv fn mcp_resolver_nota(mut n:NotasCliente,id:str,versao:str,seq:Vec<str>,tota
     n.texto=novo
     ""
 }
+
+priv fn notas_aviso_visor(texto:str,en:bool)->str {
+    if !en {return texto.clone()}
+    let plural=" notas atualizadas"
+    let ausente=" não encontrada."
+    let repetida="Mais de uma nota possui o ID "
+    if texto.ends_with(plural) {return "${texto[0..texto.len()-plural.len()]} notes updated"}
+    if texto.starts_with("Nota ") && texto.ends_with(ausente) {return "Note ${texto[5..texto.len()-ausente.len()]} not found."}
+    if texto.starts_with(repetida) {return "More than one note has ID ${texto[repetida.len()..texto.len()]}"}
+    match texto {
+        "Nota atualizada"=>traduz(en,"Nota atualizada","Note updated"),
+        "O feedback.md mudou. Reabra a mídia para atualizar as notas."=>traduz(en,
+            "O feedback.md mudou. Reabra a mídia para atualizar as notas.","feedback.md changed. Reopen the media to refresh notes."),
+        "Não foi possível gravar o feedback.md."=>traduz(en,"Não foi possível gravar o feedback.md.","Could not save feedback.md."),
+        _=>texto.clone(),
+    }
+}
+
+test "Notas traduzem os avisos da interface nos dois idiomas" {
+    assert notas_aviso_visor("2 notas atualizadas",false)=="2 notas atualizadas"
+    assert notas_aviso_visor("2 notas atualizadas",true)=="2 notes updated"
+    assert notas_aviso_visor("Nota f02 não encontrada.",true)=="Note f02 not found."
+}

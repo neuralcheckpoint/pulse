@@ -218,18 +218,18 @@ priv fn tecla_quadro(j:u64,mut fs:FrameStore,k:u64,ctrl:bool,alt:bool,shift:bool
     return if salvo {
        fs.slots[n-1].exr=exr
        fs.slots[n-1].cor_pronta=s.video_cor_pronta
-       "FS${n} salvo (q ${q})"
-    } else {"Sem quadro na tela para salvar"}
+       traduz(s.idioma_en,"FS${n} salvo (q ${q})","FS${n} saved (frame ${q})")
+    } else {traduz(s.idioma_en,"Sem quadro na tela para salvar","No frame to save")}
  }
  if alt && !ctrl && k >= 49 && k <= 52 {
     let n = k-48
-    if !fs_alternar(mut fs,n) {return "FS${n} vazio (Ctrl+${n} salva)"}
-    return if fs.ativo == 0 {"FS${n} desligado"} else {"FS${n} ativo"}
+    if !fs_alternar(mut fs,n) {return traduz(s.idioma_en,"FS${n} vazio (Ctrl+${n} salva)","FS${n} empty (Ctrl+${n} to store)")}
+    return if fs.ativo == 0 {traduz(s.idioma_en,"FS${n} desligado","FS${n} off")} else {traduz(s.idioma_en,"FS${n} ativo","FS${n} active")}
  }
  let cor = quadro_cor(pixels,w,h,s,exr,s.video_cor_pronta)
- if k == 83 && shift {return quadro_salvar_png(j,cor,q,w,h)}
- if cor.is_empty() {return "Sem quadro na tela para copiar"}
- if quadro_copiar(j,cor,w,h) {"Quadro ${q} copiado (${w}×${h})"} else {"Falha ao copiar o quadro"}
+ if k == 83 && shift {return quadro_salvar_png(j,cor,q,w,h,s.idioma_en)}
+ if cor.is_empty() {return traduz(s.idioma_en,"Sem quadro na tela para copiar","No frame to copy")}
+ if quadro_copiar(j,cor,w,h) {traduz(s.idioma_en,"Quadro ${q} copiado (${w}×${h})","Frame ${q} copied (${w}×${h})")} else {traduz(s.idioma_en,"Falha ao copiar o quadro","Could not copy frame")}
 }
 
 priv fn tecla_de_quadro(k:u64,ctrl:bool,alt:bool,shift:bool)->bool {
@@ -315,7 +315,7 @@ priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b
  let painel = luzes_area(area,luzes)
  area.w-=painel.w
  if eh_abc {
-    abc_desenhar(dc,cena,w,area.y,area.h,b_ref)
+    abc_desenhar(dc,cena,w,area.y,area.h,b_ref,s.idioma_en)
     desenhou=cena.aviso.is_empty()
  } else if takes_visivel(grade) {
     desenhou=takes_pintar(dc,s,grade,pixels,iw,ih,w,area.y,area.h)
@@ -374,8 +374,8 @@ priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b
           desenhou = fs_pintar(dc,s,fs,pixels,ew,area.y,area.h,r.w,r.h,iw,ih,exr_a)
           if !s.cinema {
              let slot = fs.slots[fs.ativo-1]
-             let tipo = match fs.modo {FS_LADO=>"lado a lado",FS_DIFERENCA=>"diferença",FS_SO_B=>"só B",_=>"cortina"}
-             barra_texto(dc,"FS${fs.ativo}  ${slot.nome} q${slot.quadro}  ·  $tipo",BARRA_AMBAR,ew/2,area.y,ew/2-12,24,2)
+             let tipo = if s.idioma_en {match fs.modo {FS_LADO=>"side by side",FS_DIFERENCA=>"difference",FS_SO_B=>"B only",_=>"wipe"}} else {match fs.modo {FS_LADO=>"lado a lado",FS_DIFERENCA=>"diferença",FS_SO_B=>"só B",_=>"cortina"}}
+             barra_texto(dc,"FS${fs.ativo}  ${slot.nome} #${slot.quadro}  ·  $tipo",BARRA_AMBAR,ew/2,area.y,ew/2-12,24,2)
           }
        }
        if s.scopes {
@@ -413,8 +413,8 @@ priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b
     desenhou = imagem(dc,frame,r.x,r.y,r.w,r.h,iw,ih)
     }
     if !revisao && fs.ativo==0 {
-       contra_pintar(dc,s.contra,s.quadro,s.total,area,r)
-       estab_pintar(dc,s.estab,area,r,iw,ih)
+       contra_pintar(dc,s.contra,s.quadro,s.total,area,r,s.idioma_en)
+       estab_pintar(dc,s.estab,area,r,iw,ih,s.idioma_en)
     }
     let mx = s.visor.mouse_x
     let my = s.visor.mouse_y
@@ -433,13 +433,13 @@ priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b
        }
     }
     if !revisao {pintar_notas(dc,doc,n,r,iw,ih)}
-    visor_guias(dc,r,s.visor)
+    visor_guias(dc,r,s.visor,s.idioma_en)
     if !s.cinema && !revisao {
        gesto_qc_pintar(dc,s,gesto_qc_vista(s,area,iw,ih,b_ref,modo,fs,exr_a),area)
     }
     BarraWin.restaurar(dc,recorte_dc)
  }
- if !takes_visivel(grade) {luzes_pintar(dc,painel,luzes,camada)}
+ if !takes_visivel(grade) {luzes_pintar(dc,painel,luzes,camada,s.idioma_en)}
  if !s.cinema {barras(dc,w,h,nome,s.quadro,s.total,s.fps,s.tocando,s.canal,s.stops,iw,ih,es_tela,s.alertas,pixel,cor_tela,s,n)}
  if !s.cinema && !revisao {revisao_rodape(dc,rev,s.total,w,h)}
  if !s.visor.ajuda && !s.cinema && !revisao && !takes_visivel(grade) && !s.notas.lista.is_empty() {
@@ -491,7 +491,7 @@ priv fn pintar_tela(mut render:RenderPulse,j:u64,s:Estado,nome:str,pixels:[u8],b
  }
  if !s.visor.ajuda && s.ficha.aberta {
     let painel_ficha=std.num.min(400,w/2)
-    ficha_pintar(dc,s.ficha,w-painel_ficha,area.y,painel_ficha,area.h)
+    ficha_pintar(dc,s.ficha,w-painel_ficha,area.y,painel_ficha,area.h,s.idioma_en)
  }
  if lista.w>0 {checklist_pintar(dc,lista,s.checklist,s.fim-s.ini+1)}
  if sobre.menu.aberto {menu_pintar(dc,sobre.menu,area,sobre.itens,s.idioma_en)}
@@ -662,7 +662,7 @@ priv fn interagir_fila(j:u64,mut f:FilaQC,foto:str,pedido:Option<u64>)->SaidaFil
     if fila_escolher_evento(mut f,evento) {
        if fila_abrir(mut f) is .Some(ordinal) {return .Comparar(ordinal)}
     }
-    let detalhe = if f.aviso.is_empty() {"Selecione um alerta existente do shot."} else {f.aviso.clone()}
+    let detalhe = if f.aviso.is_empty() {traduz(f.idioma_en,"Selecione um alerta existente do shot.","Select an existing alert for this shot.")} else {f.aviso.clone()}
     std.sys.Stdio.eprintln(detalhe)
     return .Erro
  }
@@ -728,14 +728,14 @@ priv fn interagir_fila(j:u64,mut f:FilaQC,foto:str,pedido:Option<u64>)->SaidaFil
           continue
        }
        if shot != f.selecionado {
-          f.aviso = "Carregando miniaturas…"
+          f.aviso = traduz(f.idioma_en,"Carregando miniaturas…","Loading thumbnails…")
           let _ = pintar_fila(j,w,h,f,false)
           let _ = fila_selecionar(mut f,shot)
           mudou_painel = true
           sujo = true
           break
        } else if fila_escolher_evento(mut f,evento) && abrir {
-          f.aviso = "Conferindo o par A/B…"
+          f.aviso = traduz(f.idioma_en,"Conferindo o par A/B…","Checking the A/B pair…")
           let _ = pintar_fila(j,w,h,f,false)
           if fila_abrir(mut f) is .Some(ordinal) {return .Comparar(ordinal)}
        }
@@ -868,6 +868,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
  let pedido:Option<u64> = .None
  let item:Option<u64> = .None
  let pedido_alerta:Option<u64> = .None
+ let idioma_erro=idioma_argumentos(args)
  let cli_idioma:Option<bool>=.None
  let cli_caixa:Vec<f32>=[]
  let cli_grao:Vec<f32>=[]
@@ -887,7 +888,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
     else if a=="--pt" || a=="--en" {cli_idioma=.Some(a=="--en")}
     else if a.starts_with("--") {
        if i == args.len() {
-          std.sys.Stdio.eprintln("Falta o valor de $a.")
+          std.sys.Stdio.eprintln(traduz(idioma_erro,"Falta o valor de $a.","Missing value for $a."))
           return 2
        }
        let v = args[i]
@@ -908,18 +909,18 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        }
        else if a == "--alertas" {
           if !s.alertas.is_empty() {
-             std.sys.Stdio.eprintln("Informe --alertas uma única vez.")
+             std.sys.Stdio.eprintln(traduz(idioma_erro,"Informe --alertas uma única vez.","Specify --alertas only once."))
              return 2
           }
           s.alertas = ler_alertas(v)
           if s.alertas.is_empty() {
-             std.sys.Stdio.eprintln("Use --alertas com ordinais inteiros positivos, separados por vírgulas e em ordem crescente, como 1,5,11.")
+             std.sys.Stdio.eprintln(traduz(idioma_erro,"Use --alertas com ordinais inteiros positivos, separados por vírgulas e em ordem crescente, como 1,5,11.","Use --alertas with increasing positive frame numbers, e.g. 1,5,11."))
              return 2
           }
        }
        else if a=="--mexeu" || a=="--grao" || a=="--grao-b" {
            let caixa=medida_cli(v)
-           if caixa.is_empty() {std.sys.Stdio.eprintln("Região inválida. Use x,y,largura,altura em frações da imagem.");return 2}
+           if caixa.is_empty() {std.sys.Stdio.eprintln(traduz(idioma_erro,"Região inválida. Use x,y,largura,altura em frações da imagem.","Invalid region. Use x,y,width,height as fractions of the image."));return 2}
            if a=="--mexeu" {cli_caixa=move caixa}
            else if a=="--grao" {cli_grao=move caixa}
            else {cli_grao_b=move caixa}
@@ -965,12 +966,12 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
     arquivo=corte.arquivos[0].clone()
  } else if caminhos.len() > 1 {
     if !relatorio.is_empty() || !fonte_b.is_empty() || !s.alertas.is_empty() || indice_fila(arquivo) {
-       std.sys.Stdio.eprintln("Use a grade de takes separada do relatório, dos alertas e da comparação A/B.")
+       std.sys.Stdio.eprintln(traduz(idioma_erro,"Use a grade de takes separada do relatório, dos alertas e da comparação A/B.","Use the take grid separately from reports, alerts and A/B comparison."))
        return 2
     }
     match takes_abrir(caminhos) {
        .Ok(aberta) => {grade = move aberta}
-       .Err(aviso) => {std.sys.Stdio.eprintln(aviso); return 2}
+       .Err(aviso) => {std.sys.Stdio.eprintln(takes_aviso_visor(aviso,cli_idioma ?? false)); return 2}
     }
  }
  if indice_fila(arquivo) && relatorio.is_empty() {
@@ -978,17 +979,17 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
     arquivo = ""
  }
  if relatorio.is_empty() && (item is .Some(_) || pedido_alerta is .Some(_)) {
-    std.sys.Stdio.eprintln("--item e --abrir-alerta exigem um relatório.")
+    std.sys.Stdio.eprintln(traduz(idioma_erro,"--item e --abrir-alerta exigem um relatório.","--item and --abrir-alerta require a report."))
     return 2
  }
  if !relatorio.is_empty() && (!arquivo.is_empty() || !fonte_b.is_empty() || !s.alertas.is_empty() || pedido is .Some(_) || medir > 0.0) {
-    std.sys.Stdio.eprintln("O relatório fornece os vídeos e os alertas do shot.")
+    std.sys.Stdio.eprintln(traduz(idioma_erro,"O relatório fornece os vídeos e os alertas do shot.","The report supplies the shot videos and alerts."))
     return 2
  }
  if (modo_pedido || diferenca_versao) && (!relatorio.is_empty() || !s.alertas.is_empty()) {return 2}
  if modo_pedido && (arquivo.is_empty() || fonte_b.is_empty()) {return 2}
  if !s.alertas.is_empty() && (arquivo.is_empty() || !arquivo_serie(arquivo) || video_is_exr(arquivo)) {
-    std.sys.Stdio.eprintln("--alertas exige um arquivo de vídeo presente.")
+    std.sys.Stdio.eprintln(traduz(idioma_erro,"--alertas exige um arquivo de vídeo presente.","--alertas requires an existing video file."))
     return 2
  }
  let captura = !foto.is_empty()
@@ -1078,7 +1079,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
    if restaurar {
       let fornecida:Option<Sessao>=if sessao_mcp is .Some(d) {.Some(d.clone())} else {carregar_sessao(arquivo)}
       sessao_mcp=.None
-      let .Some(dados) = fornecida else {std.sys.Stdio.eprintln("Sessão inválida ou ilegível.");erro=2;break}
+      let .Some(dados) = fornecida else {std.sys.Stdio.eprintln(traduz(s.idioma_en,"Sessão inválida ou ilegível.","Invalid or unreadable session."));erro=2;break}
       if arquivo.ends_with(".pulse.json") {destino_sessao=arquivo.clone()}
       doc=move dados
       arquivo=doc.arquivo.clone()
@@ -1111,7 +1112,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
    let meta_a = ExrInfo {}
    let partes = arquivo.replace("\\","/").split("/")
    let base_nome = if partes.is_empty() {""} else {partes[partes.len()-1].clone()}
-   let nome_base = if da_fila {"Esc · Voltar à fila   |   $base_nome"} else {base_nome}
+   let nome_base = if da_fila {traduz(s.idioma_en,"Esc · Voltar à fila   |   $base_nome","Esc · Back to queue   |   $base_nome")} else {base_nome}
    let iw:i32 = 0
    let ih:i32 = 0
    s.total = 0
@@ -1145,7 +1146,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
             meta_a=exr_sondar(arquivo,cor_exr)
          }
          if !meta_a.erro.is_empty() {
-            std.sys.Stdio.eprintln(meta_a.erro)
+            std.sys.Stdio.eprintln(aviso_idioma(s.idioma_en,meta_a.erro))
             erro = 1
             break
          }
@@ -1158,7 +1159,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
       }
       if da_fila || !s.alertas.is_empty() {
         if inf.imagem {
-           std.sys.Stdio.eprintln("--alertas exige um arquivo de vídeo presente.")
+           std.sys.Stdio.eprintln(traduz(idioma_erro,"--alertas exige um arquivo de vídeo presente.","--alertas requires an existing video file."))
            erro = 2
            break
         }
@@ -1170,7 +1171,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
       s.fps = if !seq.is_empty() {24.0} else if inf.fps > 0.0 {inf.fps} else {24.0}
       s.total = if seq.is_empty() {inf.total} else {seq.len()}
       if iw <= 0 || ih <= 0 || iw > 32768 || ih > 32768 || s.total == 0 {
-        if !s.alertas.is_empty() {std.sys.Stdio.eprintln("Não foi possível ler o vídeo de --alertas.")}
+        if !s.alertas.is_empty() {std.sys.Stdio.eprintln(traduz(s.idioma_en,"Não foi possível ler o vídeo de --alertas.","Could not read the video for --alertas."))}
         erro = 1
         break
       }
@@ -1179,7 +1180,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
         s.quadro = fonte_indice(seq,s.total,numero)
       } else if !s.alertas.is_empty() {
         let .Some(quadro) = quadro_inicial_alertas(s.alertas,pedido,s.total) else {
-           std.sys.Stdio.eprintln("Os ordinais de --alertas e --quadro devem estar entre 1 e ${s.total}.")
+           std.sys.Stdio.eprintln(traduz(s.idioma_en,"Os ordinais de --alertas e --quadro devem estar entre 1 e ${s.total}.","Frame numbers for --alertas and --quadro must be between 1 and ${s.total}."))
            erro = 2
            break
         }
@@ -1261,7 +1262,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
      let ib = info_comparacao(fonte_b,cor_exr)
      if revisao {
        if !referencia_alertas_compativel(inf,ib) {
-          std.sys.Stdio.eprintln("--comparar com --alertas exige dois vídeos com as mesmas dimensões, contagem de quadros e FPS.")
+          std.sys.Stdio.eprintln(traduz(s.idioma_en,"--comparar com --alertas exige dois vídeos com as mesmas dimensões, contagem de quadros e FPS.","--comparar with --alertas requires matching dimensions, frame count and FPS."))
           erro = 2
           break
        }
@@ -1357,7 +1358,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
            sonda_limpar(mut sonda)
            cripto.quadro=std.u64.MAX
            if s.total>antes_total {
-              aviso_quadro="${s.total-antes_total} quadro(s) novo(s)"
+              aviso_quadro=traduz(s.idioma_en,"${s.total-antes_total} quadro(s) novo(s)","New frames: ${s.total-antes_total}")
               fim_aviso=agora_ms(mut contagem,ticks_por_ms)+2500.0
            }
            sujo=true
@@ -1464,6 +1465,10 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
         if !predefinicao.is_empty() {escolha=MENU_CTRL+MENU_SHIFT+65}
         if escolha==MENU_IDIOMA_PT || escolha==MENU_IDIOMA_EN {
            s.idioma_en=escolha==MENU_IDIOMA_EN
+           fila.idioma_en=s.idioma_en
+           aviso_quadro=""
+           aviso_b=""
+           sujo=true
            continue
         }
         if escolha==MENU_OCIO_TENTAR || escolha==MENU_OCIO_PADRAO || escolha>=MENU_OCIO_ITEM_0 {
@@ -1612,7 +1617,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
               }
               if (shift && (k==65 || k==88)) || (!shift && k==78) {
                  if !repetiu {
-                    if k==78 {aviso_quadro=notas_alternar(mut s.notas,s.quadro,versao_caminho(midia_notas),seq,s.total)}
+                    if k==78 {let retorno=notas_alternar(mut s.notas,s.quadro,versao_caminho(midia_notas),seq,s.total);aviso_quadro=notas_aviso_visor(retorno,s.idioma_en)}
                     else {
                        aviso_quadro=if seq.is_empty() {linhagem_veredito(midia_notas,k==65,"")}
                                    else {linhagem_veredito(caminho_inteiro(seq[s.quadro]),k==65,"")}
@@ -1709,8 +1714,8 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                     let raiz=std.os.env("PULSE_PACOTES") ?? ""
                     let preset=if predefinicao.is_empty() {"livre"} else {predefinicao.clone()}
                     if pacote_agente_preset(arquivo,seq,inf,s,doc,camada,cor_exr,mix,raiz,preset) is .Some((pasta,texto)) {
-                        aviso_quadro=if menu_copiar_texto(j,texto) {"Pacote criado • caminho copiado"} else {"Pacote em $pasta"}
-                    } else {aviso_quadro="Falha ao gerar o pacote. Confira a mídia e a pasta de saída."}
+                        aviso_quadro=if menu_copiar_texto(j,texto) {traduz(s.idioma_en,"Pacote criado • caminho copiado","Package created • path copied")} else {traduz(s.idioma_en,"Pacote em $pasta","Package in $pasta")}
+                    } else {aviso_quadro=traduz(s.idioma_en,"Falha ao gerar o pacote. Confira a mídia e a pasta de saída.","Could not create package. Check the media and output folder.")}
                     fim_aviso=agora_ms(mut contagem,ticks_por_ms)+6000.0
                     sujo=true
                  }
@@ -1735,7 +1740,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
               }
               if ctrl && k==83 && !shift {
                  if !repetiu {
-                    aviso_quadro=if salvar_estado(mut doc,destino_sessao,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b) {"Sessão salva"} else {"Erro ao salvar sessão"}
+                    aviso_quadro=if salvar_estado(mut doc,destino_sessao,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b) {sessao_aviso_visor("Sessão salva",s.idioma_en)} else {sessao_aviso_visor("Erro ao salvar sessão",s.idioma_en)}
                     fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
                  }
                  sujo=true
@@ -1820,7 +1825,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
            let solto=soltos[0].clone()
            if solto.is_empty() {continue}
            if escolha==MENU_ABRIR_SESSAO && !eh_sessao(solto) {
-              aviso_quadro="Escolha uma sessão .pulse.json ou .rolo.json"
+              aviso_quadro=traduz(s.idioma_en,"Escolha uma sessão .pulse.json ou .rolo.json","Choose a .pulse.json or .rolo.json session")
               fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
               continue
            }
@@ -1841,12 +1846,12 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                  s.modo = 1
                  s.cortina = 0.5
                  aviso_b = ""
-              } else {aviso_b = "Não foi possível abrir a fonte B"}
+              } else {aviso_b = traduz(s.idioma_en,"Não foi possível abrir a fonte B","Could not open source B")}
               sujo = true
               continue
            }
            if escolha==MENU_ABRIR_B {
-              aviso_quadro="Escolha um arquivo de mídia para a fonte B"
+              aviso_quadro=traduz(s.idioma_en,"Escolha um arquivo de mídia para a fonte B","Choose a media file for source B")
               fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
               continue
            }
@@ -1857,14 +1862,14 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                  else {sondar(solto).total>0}
               if !valido {
                  sujo=true
-                 aviso_quadro="Não foi possível abrir o arquivo"
+                 aviso_quadro=traduz(s.idioma_en,"Não foi possível abrir o arquivo","Could not open file")
                  fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0
                  continue
               }
            }
            if soltos.len()>1 && id==563 && Win.tecla(18)<0 {
               let novo_corte=ordenar_corte(soltos)
-              if novo_corte.arquivos.is_empty() {aviso_quadro="Nenhum plano abriu";fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
+              if novo_corte.arquivos.is_empty() {aviso_quadro=traduz(s.idioma_en,"Nenhum plano abriu","No shots could be opened");fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
               takes_fechar_leitores(mut grade)
               grade=Takes {}
               corte=move novo_corte
@@ -1872,7 +1877,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
            } else if soltos.len()>1 {
               match takes_abrir(soltos) {
                  .Ok(aberta) => {takes_fechar_leitores(mut grade);corte=Corte {};grade=move aberta}
-                 .Err(aviso) => {aviso_quadro=aviso;fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
+                 .Err(aviso) => {aviso_quadro=takes_aviso_visor(aviso,s.idioma_en);fim_aviso=agora_ms(mut contagem,ticks_por_ms)+3000.0;sujo=true;continue}
               }
            } else {takes_fechar_leitores(mut grade);grade=Takes {};corte=Corte {}}
            if indice_fila(solto) {
@@ -1880,7 +1885,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
               tela_fila = true
               carregar_fila = true
            } else {arquivo = solto}
-           if da_fila {s = novo(); s.decodificador=prefs.decodificador.clone()}
+           if da_fila {s = novo(); s.idioma_en=fila.idioma_en; s.decodificador=prefs.decodificador.clone()}
            fila = fila_nova()
            da_fila = false
            fonte_b = ""
@@ -2256,7 +2261,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                  }
               }
               if !erro_take.is_empty() {grade.aviso=erro_take.clone()}
-              aviso_quadro=grade.aviso.clone()
+              aviso_quadro=takes_aviso_visor(grade.aviso,s.idioma_en)
               fim_aviso=agora_ms(mut contagem,ticks_por_ms)+5000.0
               sujo=true
               if !descarte_tecla {
@@ -2442,7 +2447,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
            let nome=if preset is .Some(v) {v.as_str() ?? "livre"} else {"livre"}
            if pacote_agente_preset(arquivo,seq,inf,s,doc,camada,cor_exr,mix,raiz,nome) is .Some((pasta,resumo)) {
               respondido=mcp_ok("{\"pasta\":${mcp_citar(pasta)},\"pacote\":${mcp_citar(std.path.join_in(.Windows,pasta,"pacote.json"))},\"resumo\":${mcp_citar(resumo)}}")
-           } else {respondido=mcp_erro("Falha ao gerar o pacote. Confira a mídia e a pasta de saída.")}
+           } else {respondido=mcp_erro(traduz(s.idioma_en,"Falha ao gerar o pacote. Confira a mídia e a pasta de saída.","Could not create package. Check the media and output folder."))}
         } else if comando == "veredito" {
            let caminho=json_texto(opts,"arquivo")
            if caminho.is_empty() {caminho=mcp_caminho_atual(arquivo,seq,s)}
@@ -2474,7 +2479,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                     trocar=true
                     respondido=mcp_ok(std.json.encode(d))
                  }
-              } else {respondido=mcp_erro("Sessão inválida ou ilegível.")}
+              } else {respondido=mcp_erro(traduz(s.idioma_en,"Sessão inválida ou ilegível.","Invalid or unreadable session."))}
            } else if s.total==0 {respondido=mcp_erro("Nada aberto.")}
            else {
               if mcp_get(opts,"marcador") is .Some(v) {mcp_marcar(mut doc,fonte_numero(seq,s.quadro),v.as_str() ?? "");sujo=true}
@@ -2709,7 +2714,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
      }
      if faixas_legenda_atualizar(mut faixas) {
         sujo=true
-        if !faixas.job.erro.is_empty() {aviso_quadro=faixas.job.erro.clone();fim_aviso=agora+3500.0}
+        if !faixas.job.erro.is_empty() {aviso_quadro=legenda_aviso_visor(faixas.job.erro,s.idioma_en);fim_aviso=agora+3500.0}
      }
      if !aviso_quadro.is_empty() && agora >= fim_aviso {aviso_quadro = ""; sujo = true}
      if medida.fim > 0.0 && agora >= medida.fim {
@@ -2733,7 +2738,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
      if rev.repetir is .Some(_) && !rev.contra.is_empty() && fonte_b!=rev.contra {
         let nova_ref=comparacao_abrir(rev.contra,info_comparacao(rev.contra,cor_exr))
         if nova_ref.total==0 {
-           aviso_quadro="Não foi possível abrir a referência da revisão."
+           aviso_quadro=traduz(s.idioma_en,"Não foi possível abrir a referência da revisão.","Could not open the review reference.")
            fim_aviso=agora+3500.0
            revisao_fechar(mut rev,mut s)
         } else {
@@ -2885,7 +2890,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                    for i in 0..pixels.len() {pixels[i]=0}
                    ao_vivo.exibido=std.u64.MAX
                 }
-                aviso_quadro="Quadro $q_ao_vivo incompleto ou indisponível"
+                aviso_quadro=traduz(s.idioma_en,"Quadro $q_ao_vivo incompleto ou indisponível","Frame $q_ao_vivo incomplete or unavailable")
                 fim_aviso=agora+2500.0
              },
           }
@@ -2992,15 +2997,15 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                 carregando_ao_vivo=true
              } else {
              if rev.repetir is .None {
-                if exr_a {std.sys.Stdio.eprintln("Não foi possível decodificar o quadro EXR.")}
-                else if s.video_cor_pronta {std.sys.Stdio.eprintln("Falha na cor do vídeo. Confira Python, NumPy e OCIO.")}
+                if exr_a {std.sys.Stdio.eprintln(traduz(s.idioma_en,"Não foi possível decodificar o quadro EXR.","Could not decode EXR frame."))}
+                else if s.video_cor_pronta {std.sys.Stdio.eprintln(traduz(s.idioma_en,"Falha na cor do vídeo. Confira Python, NumPy e OCIO.","Video color processing failed. Check Python, NumPy and OCIO."))}
                 erro = 1; sair = true; break
              }
              fechar_video(stream)
              stream=0
              decodificado=std.u64.MAX
              for i in 0..pixels.len() {pixels[i]=0}
-             aviso_quadro="Quadro ${revisao_numero(seq,s.quadro)} ilegível"
+             aviso_quadro=traduz(s.idioma_en,"Quadro ${revisao_numero(seq,s.quadro)} ilegível","Cannot read frame ${revisao_numero(seq,s.quadro)}")
              fim_aviso=agora+1000.0
              }
           } else {
@@ -3138,7 +3143,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        if s.monitor {
           let vel_txt=transporte_velocidade(s.marcha)
           let usados=cache_previa.len()*memoria_custo_previa(pixels.len())/1048576
-          let tipo=if s.leve {"Leve"} else {"Normal"}
+          let tipo=if s.leve {traduz(s.idioma_en,"Leve","Light")} else {"Normal"}
           s.texto_monitor="$tipo  ·  $iw × $ih  ·  ${barra_fps(s.fps)}  ·  ${vel_txt}×  ·  Cache $usados MiB"
        }
        let modo = if eh_abc && cena.vista==0 {0} else {s.modo}
@@ -3147,7 +3152,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
           if temporal.total==0 {temporal=comparacao_abrir(arquivo,inf)}
           let previo=if s.quadro>0 {s.quadro-1} else {0}
           if !comparacao_ler(mut temporal,previo,camada,s,cor_exr) {
-             aviso_b="Quadro anterior indisponível"
+             aviso_b=traduz(s.idioma_en,"Quadro anterior indisponível","Previous frame unavailable")
              if captura {erro=1;sair=true;break}
           }
        } else if temporal.total>0 {
@@ -3159,13 +3164,13 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        if usando_anterior {
           alvo = fonte_indice(ant_b.serie,ant_b.total,fonte_numero(seq,s.quadro))
           if comparacao_ler(mut ant_b,alvo,camada,s,cor_exr) {modo = 3}
-          else {aviso_b = "Não foi possível ler a versão anterior"}
+          else {aviso_b = traduz(s.idioma_en,"Não foi possível ler a versão anterior","Could not read previous version")}
        }
        if !usando_anterior && modo > 0 && ref_b.total > 0 && (revisao || modo != 3 || !s.tocando) {
           alvo = comparacao_indice(seq,ref_b.serie,s.total,ref_b.total,s.quadro)
           if !comparacao_ler(mut ref_b,alvo,camada,s,cor_exr) {
              if revisao || captura {erro = 1; sair = true; break}
-             aviso_b = "Não foi possível ler o quadro da fonte B"
+             aviso_b = traduz(s.idioma_en,"Não foi possível ler o quadro da fonte B","Could not read frame from source B")
              modo = 0
           }
        }
@@ -3184,23 +3189,23 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        let n = if s.total==0 {0} else {fonte_numero(seq,s.quadro)}
        let nome = if exr_a {"$nome_base  ·  $camada"} else if nome_base.is_empty() {"Pulse"} else {nome_base.clone()}
        if !corte.arquivos.is_empty() {nome="${corte.indice+1} / ${corte.arquivos.len()}   ·   $nome"}
-       if caneta.ligada {nome=if caneta.trecho {"Caneta no trecho  ·  $nome"} else {"Caneta  ·  $nome"}}
+       if caneta.ligada {nome=if caneta.trecho {traduz(s.idioma_en,"Caneta no trecho  ·  $nome","Range pen  ·  $nome")} else {traduz(s.idioma_en,"Caneta  ·  $nome","Pen  ·  $nome")}}
        if !salvar_cli.is_empty() {
           if !salvar_estado(mut doc,salvar_cli,arquivo,s,seq,camada,cor_exr,fonte_b,modo_b) {erro=1;sair=true;break}
           salvar_cli=""
        }
        if trace_av {antes_pintura=agora_ms(mut contagem,ticks_por_ms)}
-       let estado_rev=revisao_texto(rev)
+       let estado_rev=revisao_texto(rev,s.idioma_en)
        let rotulo = if !estado_rev.is_empty() {"$estado_rev   |   $nome"} else if aviso_b.is_empty() {nome.clone()} else {"$aviso_b   |   $nome"}
        let mascara=if !s.tocando && !usando_anterior && modo==0 && fs.ativo==0 && cripto.quadro==s.quadro {
           cripto.mascara.view_of()
        } else {[]}
-       let dica_cripto=cripto_texto(cripto,meta_a.criptos,s.tocando)
+       let dica_cripto=cripto_texto(cripto,meta_a.criptos,s.tocando,s.idioma_en)
        let cor_tela=if exr_a {meta_a.cor.clone()} else {rotulo_cor_video(inf,s,cor_exr)}
        let sobre=SobreVisor {menu:menu_molde(menu),extras:menu_extras,itens:if menu.aberto {
           menu_itens_ociosos(menu.pagina,s,menu_dados(s,meta_a,camada_a,exr_a,revisao,ref_b.total,recebido,arquivo,menu,menu_extras,inf,!rev.origem.is_empty(),cor_exr.desligada),meta_a.camadas,fs,faixas,ocio,ocio_job.ativo)
        } else {[]}}
-       let aviso_visivel=if job_download.handle!=0 {download_texto(job_download,s.idioma_en)} else {aviso_quadro.clone()}
+       let aviso_visivel=if job_download.handle!=0 {download_texto(job_download,s.idioma_en)} else {aviso_idioma(s.idioma_en,aviso_quadro)}
        let quadro_pintado = if !rev.folha.is_empty() && !s.visor.ajuda {
           revisao_pintar(j,s,rev,seq,w,h,captura || capturar_mcp,destino,sobre)
        } else if mostrar_temporal && temporal.quadro!=std.u64.MAX {
@@ -3242,7 +3247,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        if capturar_mcp {
           capturar_mcp=false
           let respondeu=if quadro_pintado.raw.is_empty() {
-             mcp_erro("Não foi possível ler todos os pixels da captura.")
+             mcp_erro(traduz(s.idioma_en,"Não foi possível ler todos os pixels da captura.","Could not read every pixel of the capture."))
           } else {mcp_responder("PNG",png(quadro_pintado.raw,w,h))}
           if !respondeu {sair=true;break}
        }
@@ -3250,7 +3255,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
           fechar_video(stream)
           stream = 0
           if quadro_pintado.raw.is_empty() {
-             std.sys.Stdio.eprintln("Não foi possível ler todos os pixels da captura.")
+             std.sys.Stdio.eprintln(traduz(s.idioma_en,"Não foi possível ler todos os pixels da captura.","Could not read every pixel of the capture."))
              erro=1
           } else {std.sys.Fs.write(foto,png(quadro_pintado.raw,w,h))?}
           sair = true
@@ -3327,7 +3332,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
    if audio != 0 {parar_audio(audio)}
  }
  if da_fila && erro != 0 && !captura {
-    fila.aviso = "Não foi possível abrir o par A/B no quadro da revisão."
+    fila.aviso = traduz(s.idioma_en,"Não foi possível abrir o par A/B no quadro da revisão.","Could not open the A/B pair at the review frame.")
     tela_fila = true
     sair = false
     erro = 0
@@ -3336,10 +3341,11 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
  da_fila = false
  if carregar_fila {
     fila = fila_nova()
+    fila.idioma_en=s.idioma_en
     let carregado = fila_listar(mut fila,relatorio)
     if item is .Some(shot) {
        if shot >= fila.shots.len() {
-          std.sys.Stdio.eprintln("--item está fora da lista do relatório.")
+          std.sys.Stdio.eprintln(traduz(s.idioma_en,"--item está fora da lista do relatório.","--item is outside the report's shot list."))
           erro = 2
           break
        }
@@ -3356,6 +3362,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
  }
  let saida = interagir_fila(j,mut fila,foto,pedido_alerta)?
  pedido_alerta = .None
+ let idioma_fila=fila.idioma_en
  match saida {
     .Fechar => {sair = true}
     .Erro => {erro = 1; sair = true}
@@ -3368,10 +3375,11 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
                 arquivo = solto
                 fonte_b = ""
                 s = novo()
+                s.idioma_en=idioma_fila
                 s.decodificador=prefs.decodificador.clone()
                 tela_fila = false
              }
-             .Err(aviso) => {fila.aviso = aviso}
+             .Err(aviso) => {fila.aviso = takes_aviso_visor(aviso,idioma_fila)}
           }
        } else if indice_fila(solto) {
           relatorio = solto
@@ -3381,6 +3389,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
           arquivo = solto
           fonte_b = ""
           s = novo()
+          s.idioma_en=idioma_fila
           s.decodificador=prefs.decodificador.clone()
           tela_fila = false
        }
@@ -3390,6 +3399,7 @@ priv fn executar_player(args:[str],mcp_ativo:bool,porta_vista:bool)->u8 needs { 
        arquivo = fila.nova.clone()
        fonte_b = fila.aprovada.clone()
        s = novo()
+       s.idioma_en=idioma_fila
        s.mudo = true
        for alerta in fila.shots[fila.selecionado].alertas {
           s.alertas.push(alerta-1)

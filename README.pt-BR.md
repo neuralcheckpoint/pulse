@@ -93,7 +93,7 @@ A fila visual também abre relatórios JSON existentes. O gerador externo `qc_co
 
 O Pulse exibe os EXRs em sRGB com o OCIO desligado. As capturas mostram a interface, a cortina e a diferença ampliada. O [script de demonstração](docs/demo.ps1) baixa cinco EXRs do [acervo Xiph](https://media.xiph.org/tearsofsteel/) (cerca de 204 MB), confere os hashes SHA-256 e captura três PNGs. Os EXRs ficam na sua máquina.
 
-Use PowerShell 7 e as dependências de EXR indicadas acima. O ZIP original da v5 é anterior a estes exemplos. Se você usa o ZIP, salve o [script atual](https://raw.githubusercontent.com/neuralcheckpoint/pulse/main/docs/demo.ps1) em `docs\demo.ps1` dentro da pasta extraída. Se compilou a versão atual, o script já está no lugar. Execute na pasta do aplicativo.
+Use PowerShell 7 e as dependências de EXR indicadas acima. Execute o bloco na pasta extraída do Pulse 5.1. O ZIP já inclui os dois scripts de demonstração.
 
 ```powershell
 $player = (Resolve-Path .\Pulse.exe).Path

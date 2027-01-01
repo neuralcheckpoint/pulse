@@ -175,7 +175,7 @@ priv fn pintar_comparacao(dc: u64,s: Estado,a: [u8],b: Comparacao,r: QuadroVisor
        return imagem_comparacao(dc,diferenca,s,r,iw,ih,0,y,w,y+h,exr_a,s.video_cor_pronta)
     }
     let ok = imagem_comparacao(dc,a,s,r,iw,ih,0,y,w,y+h,exr_a,s.video_cor_pronta)
-    barra_texto(dc,"Diferença ×8 exige A e B do mesmo tamanho",0x00d8edff,24,y+8,w-48,24,36)
+    barra_texto(dc,traduz(s.idioma_en,"Diferença ×8 exige A e B do mesmo tamanho","Difference ×8 requires A and B to match in size"),0x00d8edff,24,y+8,w-48,24,36)
     return ok
  }
  let rb = comparacao_ret_b(r,b.info,iw,ih,modo,direita_a)
@@ -247,4 +247,3 @@ test "cortina CPU copia só a metade pedida em todas as linhas" {
     comparacao_cortina(mut a,b,2,2,0)
     assert a==b
 }
-

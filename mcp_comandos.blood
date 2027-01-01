@@ -323,8 +323,8 @@ priv fn revisao_escrever_novo(caminho:str,dados:[u8])->bool needs {std.sys.Fs} {
 
 priv fn revisao_exportar(pasta:str,arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Estado,doc:Sessao,camada:str,
     cor:ExrCor,mix:str,prazo:u64)->Result<RevisaoExportada,str> needs {PacoteWin,VideoWin,std.sys.Fs} {
-    if inf.w<=0 || inf.h<=0 || s.total==0 {return .Err("Abra mídia para exportar a revisão.")}
-    if inf.w.to_u64()*inf.h.to_u64()>16000000 {return .Err("A revisão excede 16 milhões de pixels por quadro.")}
+    if inf.w<=0 || inf.h<=0 || s.total==0 {return .Err(traduz(s.idioma_en,"Abra mídia para exportar a revisão.","Open media before exporting a review."))}
+    if inf.w.to_u64()*inf.h.to_u64()>16000000 {return .Err(traduz(s.idioma_en,"A revisão excede 16 milhões de pixels por quadro.","Review exceeds 16 million pixels per frame."))}
     let numeros:Vec<u64>=[]
     for a in doc.anotacoes {
         if !a.tracos.is_empty() && !numeros.contains(a.quadro) {numeros.push(a.quadro)}
@@ -332,37 +332,37 @@ priv fn revisao_exportar(pasta:str,arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Esta
     for t in doc.anotacoes_trecho {
         if !t.pontos.is_empty() && !numeros.contains(t.ini) {numeros.push(t.ini)}
     }
-    if numeros.len()>128 {return .Err("A revisão excede 128 quadros anotados.")}
+    if numeros.len()>128 {return .Err(traduz(s.idioma_en,"A revisão excede 128 quadros anotados.","Review exceeds 128 annotated frames."))}
     numeros.sort_by {a,b=>a.cmp(b)}
     let raiz=if pasta.is_empty() {pacote_pasta(pacote_temp())} else {pasta.clone()}
-    if raiz.is_empty() {return .Err("Não foi possível criar pasta para a revisão.")}
+    if raiz.is_empty() {return .Err(traduz(s.idioma_en,"Não foi possível criar pasta para a revisão.","Could not create review folder."))}
     if !(std.sys.Fs.exists(raiz) ?? false) {
-        if PacoteWin.criar(std.sys.utf8_to_utf16_nul(raiz),0)==0 {return .Err("Não foi possível criar pasta para a revisão.")}
+        if PacoteWin.criar(std.sys.utf8_to_utf16_nul(raiz),0)==0 {return .Err(traduz(s.idioma_en,"Não foi possível criar pasta para a revisão.","Could not create review folder."))}
     }
     let json_path=std.path.join_in(.Windows,raiz,"review.json")
     let md_path=std.path.join_in(.Windows,raiz,"review.md")
     for path in [json_path.clone(),md_path.clone()] {
-        if std.sys.Fs.exists(path) ?? true {return .Err("A revisão já existe na pasta escolhida.")}
+        if std.sys.Fs.exists(path) ?? true {return .Err(traduz(s.idioma_en,"A revisão já existe na pasta escolhida.","A review already exists in the selected folder."))}
     }
     for q in numeros {
         let path=std.path.join_in(.Windows,raiz,"quadro_$q.png")
-        if std.sys.Fs.exists(path) ?? true {return .Err("A revisão já tem o quadro $q na pasta escolhida.")}
+        if std.sys.Fs.exists(path) ?? true {return .Err(traduz(s.idioma_en,"A revisão já tem o quadro $q na pasta escolhida.","Frame $q already exists in the review folder."))}
     }
     let nome=foto_nome(arquivo)
     let imagens=""
-    let md="# Revisão · $nome\n\nArquivo: $arquivo\n\n## Notas\n\n"
+    let md=traduz(s.idioma_en,"# Revisão · $nome\n\nArquivo: $arquivo\n\n## Notas\n\n","# Review · $nome\n\nFile: $arquivo\n\n## Notes\n\n")
     for nota in s.notas.lista {
         let marca=if nota.feita {"x"} else {" "}
         md="$md- [$marca] ${nota.id} · ${nota.autor} · ${nota.texto}\n"
     }
-    if !doc.marcadores.is_empty() {md="$md\n## Marcadores\n\n"}
-    for m in doc.marcadores {md="$md- Quadro ${m.quadro} · ${m.texto}\n"}
-    if !numeros.is_empty() {md="$md\n## Quadros anotados\n\n"}
+    if !doc.marcadores.is_empty() {md=traduz(s.idioma_en,"$md\n## Marcadores\n\n","$md\n## Markers\n\n")}
+    for m in doc.marcadores {md=traduz(s.idioma_en,"$md- Quadro ${m.quadro} · ${m.texto}\n","$md- Frame ${m.quadro} · ${m.texto}\n")}
+    if !numeros.is_empty() {md=traduz(s.idioma_en,"$md\n## Quadros anotados\n\n","$md\n## Annotated frames\n\n")}
     for q in numeros {
         if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
         let .Some(indice)=mcp_procurar(seq,s,q) else {continue}
         let pixels:Vec<u8>=Vec.filled(inf.w.to_u64()*inf.h.to_u64()*4,0)
-        if !pacote_decodificar(arquivo,seq,inf,indice,camada,s.stops,cor,mix,mut pixels) {return .Err("Não foi possível ler o quadro $q.")}
+        if !pacote_decodificar(arquivo,seq,inf,indice,camada,s.stops,cor,mix,mut pixels) {return .Err(traduz(s.idioma_en,"Não foi possível ler o quadro $q.","Could not read frame $q."))}
         for a in doc.anotacoes {
             if a.quadro==q {for t in a.tracos {mcp_linha_revisao(mut pixels,t,inf.w,inf.h)}}
         }
@@ -372,16 +372,16 @@ priv fn revisao_exportar(pasta:str,arquivo:str,seq:Vec<str>,inf:VideoInfo,s:Esta
         if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
         let png_nome="quadro_$q.png"
         let path=std.path.join_in(.Windows,raiz,png_nome)
-        if !revisao_escrever_novo(path,png(pixels,inf.w,inf.h)) {return .Err("Não foi possível escrever o quadro $q.")}
+        if !revisao_escrever_novo(path,png(pixels,inf.w,inf.h)) {return .Err(traduz(s.idioma_en,"Não foi possível escrever o quadro $q.","Could not write frame $q."))}
         if !imagens.is_empty() {imagens="$imagens,"}
         imagens="$imagens{\"quadro\":$q,\"png\":\"$png_nome\"}"
-        md="$md- [Quadro $q]($png_nome)\n"
+        md=traduz(s.idioma_en,"$md- [Quadro $q]($png_nome)\n","$md- [Frame $q]($png_nome)\n")
     }
     if mcp_vencido(prazo) {return .Err(mcp_prazo_erro())}
     let notas=json_campo(mcp_json(mcp_notas(s.notas,seq,s)),"notas")
     let dados="{\"shot\":${mcp_citar(nome)},\"versao\":${mcp_versao(arquivo)},\"arquivo\":${mcp_citar(arquivo)},\"notas\":${std.json.encode(notas)},\"marcadores\":${std.json.encode(doc.marcadores)},\"anotacoes_trecho\":${std.json.encode(doc.anotacoes_trecho)},\"imagens\":[$imagens]}"
     if !revisao_escrever_novo(json_path,std.bytes.of_str(dados)) ||
-       !revisao_escrever_novo(md_path,std.bytes.of_str(md)) {return .Err("Não foi possível gravar o relatório de revisão.")}
+       !revisao_escrever_novo(md_path,std.bytes.of_str(md)) {return .Err(traduz(s.idioma_en,"Não foi possível gravar o relatório de revisão.","Could not write review report."))}
     .Ok(RevisaoExportada {pasta:move raiz,review_md:move md_path,review_json:move json_path})
 }
 

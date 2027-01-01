@@ -91,7 +91,7 @@ priv fn contra_alpha(dc:u64,a:ContraFoto,r:RetVisor)->bool needs {Win} {
     Win.sombra(dc,r.x,r.y,r.w,r.h,src,0,0,a.w,a.h,128*65536)!=0
 }
 
-priv fn contra_pintar(dc:u64,c:Contra,q:u64,total:u64,area:RetVisor,r:RetVisor) needs {Win,BarraWin} {
+priv fn contra_pintar(dc:u64,c:Contra,q:u64,total:u64,area:RetVisor,r:RetVisor,en:bool) needs {Win,BarraWin} {
     let lado=contra_quad(c,q,total)
     if lado==0 || r.w<=0 || r.h<=0 {return}
     let foto=if lado==1 {c.first} else {c.last}
@@ -108,7 +108,7 @@ priv fn contra_pintar(dc:u64,c:Contra,q:u64,total:u64,area:RetVisor,r:RetVisor) 
         }
         barra_ret(dc,BARRA_AMBAR,corte,area.y,1,area.h)
     } else {contra_alpha(dc,foto,r)}
-    let nome=if lado==1 {"contra o first"} else {"contra o last"}
+    let nome=if lado==1 {traduz(en,"contra o first","First frame reference")} else {traduz(en,"contra o last","Last frame reference")}
     visor_placa(dc,nome,BARRA_AMBAR,area.x+16,area.y+area.h-30,false)
     let _=BarraWin.restaurar(dc,clip)
 }
@@ -154,17 +154,15 @@ test "GDI oculto mescla referência a 50% e limita a cortina ao lado direito" {
         let c=Contra {first:move foto}
         let r=RetVisor {x:0,y:0,w:128,h:96}
         assert imagem(dc,base,0,0,128,96,1,1)
-        contra_pintar(dc,c,0,2,r,r)
+        contra_pintar(dc,c,0,2,r,r,false)
         let mistura=Win.ler_pixel(dc,32,48)
         assert (mistura&255)>=99 && (mistura&255)<=101
         assert ((mistura>>16)&255)>=99 && ((mistura>>16)&255)<=101
         contra_tecla(mut c,true)
         assert imagem(dc,base,0,0,128,96,1,1)
-        contra_pintar(dc,c,0,2,r,r)
+        contra_pintar(dc,c,0,2,r,r,false)
         assert Win.ler_pixel(dc,32,48)==200
         assert Win.ler_pixel(dc,96,48)==200*65536
         assert Win.ler_pixel(dc,64,48)==BARRA_AMBAR
     }
 }
-
-

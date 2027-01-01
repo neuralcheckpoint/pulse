@@ -1,10 +1,10 @@
-# Pulse 5 · Windows x64 user manual
+# Pulse 5.1 · Windows x64 user manual
 
 [Home and installation](../README.md) · [Português](guia.md) · [QC exercise](#qc-exercise) · [Reports](#reading-the-verdict) · [Command line](#command-line) · [Automation](#automation)
 
 ## Set up a review
 
-Extract the complete Windows ZIP. Keep the Python scripts and both DLLs with `Pulse.exe`. Start `.\Pulse.exe --en`. **F1** shows context-sensitive shortcuts. Right-click or use **Shift+F10** for the viewer menu. Some panels, including the checklist, use Portuguese.
+Extract the complete Windows ZIP. Keep the Python scripts and both DLLs with `Pulse.exe`. Start `.\Pulse.exe --en`. **F1** shows context-sensitive shortcuts. Right-click or use **Shift+F10** for the viewer menu. The viewer menu switches between English and Portuguese. Saved notes and media names stay in their original language.
 
 - **Video and audio** need FFmpeg and ffprobe. Use the viewer's Dependencies menu or put them on PATH or next to the player. Reopen the clip after installing. Supported video extensions include MOV, MP4, MKV, WebM, AVI, MXF and M4V. Available codecs depend on FFmpeg.
 - **EXR** uses Python 3.12 with NumPy and OpenEXR. For OCIO install the `opencolorio` package or use Dependencies. `PULSE_PYTHON` selects the OCIO interpreter. Pulse also looks for a compatible Nuke installation. An invalid explicit color configuration produces an error.
@@ -56,11 +56,15 @@ The viewer menu selects tracks. FFmpeg decodes stereo at 48 kHz. The Windows aud
 
 The nearest `rolo_entrega.json` in the media folder or its ancestors supplies optional delivery checks. Fields include `resolucao` (width and height), `fps`, `codec`, `bits` (minimum), `primeiro_quadro` and `nome_com_versao`. The bit-depth rule is skipped when unavailable for EXR.
 
+![Four review ranges on the contact sheet, including frames 11 and 12 grouped together](images/ranges-en.png)
+
+In the exercise below, the five flagged frames form **four ranges**. Frames 11 and 12 are adjacent, so they share one thumbnail.
+
 ## QC exercise
 
 The **batch queue** opens a prepared `indice.json`. **F6** reviews ranges within one shot. The **checklist** exports a separate Markdown report and PNG. Use the following exercise to see all three.
 
-1. Use the [current repository](https://github.com/neuralcheckpoint/pulse) scripts alongside the extracted application. Follow [the EXR demo](../README.md#reproduce-the-screenshots) once. Keep the five EXRs in `plate-demo`. Use Python 3.12 and FFmpeg with `zscale` and `libx264rgb` on PATH.
+1. Extract the complete Pulse 5.1 release. Follow [the EXR demo](../README.md#reproduce-the-screenshots) once. Keep the five EXRs in `plate-demo`. Use Python 3.12 and FFmpeg with `zscale` and `libx264rgb` on PATH.
 2. From the application folder run the following. [queue.py](examples/queue.py) checks the EXR hashes and creates six silent 960 × 540 training proxies, local reports and a new `qc-demo` folder. It refuses an existing output folder. It inserts known events, so this exercise does not require the external `qc_combinado.py` batch scanner.
 
 ```powershell
@@ -70,37 +74,39 @@ Push-Location .\plate-demo
 try {
     python -B $script
     if ($LASTEXITCODE -ne 0) { throw "queue.py" }
-    & $player --relatorio .\qc-demo\indice.json --mudo
+    & $player --en --relatorio .\qc-demo\indice.json --mudo
 } finally { Pop-Location }
 ```
 
-![Shot list, selected peak and amber regions](images/queue.png)
+![Shot list, selected peak and amber regions](images/queue-en.png)
 
 3. Use **↑ / ↓** for shots, **← / →** for peaks, **PageUp / PageDown** for thumbnail pages and **Shift+PageUp / PageDown** for shot pages. Click a thumbnail or press **Enter**. The outer border indicates selection. The inner box marks the region to check. Pulse opens paused with new on the left and reference on the right. **Esc** returns.
+![The selected frame opens in a wipe with English navigation hints](images/ab-en.png)
+
 4. On `03_2a`, inspect frames **3** and **9** for the green background and **6** for a one-frame cut to a different shot. On `02_3a`, the hand repeats at **2**. `04_4b` is the matching control. Open frame **1** even when no alerts are listed.
-5. Close the queue. Drop `plate-demo\qc-demo\001\03_2a_v002.mp4` into the normal viewer. Press **0**, wait for **12/12**, review the suspect frames and flag **Saturação e spill**. Add a note with the three frame numbers. Select **Gravar relatório**.
+5. Close the queue. Drop `plate-demo\qc-demo\001\03_2a_v002.mp4` into the normal viewer. Press **0**, wait for **12/12**, review the suspect frames and flag **Saturation and spill**. Add a note with the three frame numbers. Select **Save report**.
 
 The queue uses local absolute paths, SHA-256 hashes and numbered folders such as `001/combinado.json`. Keep both versions and the index together. If a file moved or changed, regenerate the batch. Do not edit the hashes to silence a mismatch. The example deliberately holds and replaces frames from the open plates.
 
 ## Reading the verdict
 
-![Checklist on frame 3, showing the returned green screen](images/report.png)
+![Checklist on frame 3, showing the returned green screen](images/report-en.png)
 
-[Original Pulse report with local path removed](examples/review.md) · [Contact sheet](examples/review_folha.png)
+[Original Pulse report with local path removed](examples/review-en.md) · [Contact sheet](examples/review-en_folha.png)
 
-| Portuguese label | Meaning |
+| English label | Meaning |
 |---|---|
-| Medidos no play | Checks measured over the chosen range. They include readability, stretched edges, black, skipped or repeated frames and banding. |
-| Conferidos no olho | Visual review. Mark OK, a problem or N/A. Leave unreviewed checks pending. |
-| COM PROBLEMAS | At least one unresolved problem. A pending check does not override a failure. |
-| INCOMPLETO | No unresolved failure, but at least one item is pending. |
-| APROVADO | No remaining problems or pending checks. Review exceptions before delivery. |
+| Checked during playback | Checks measured over the chosen range. They include readability, stretched edges, black, skipped or repeated frames and banding. |
+| Visual checks | Visual review. Mark OK, a problem or N/A. Leave unreviewed checks pending. |
+| ISSUES FOUND | At least one unresolved problem. A pending check does not override a failure. |
+| INCOMPLETE | No unresolved failure, but at least one item is pending. |
+| APPROVED | No remaining problems or pending checks. Review exceptions before delivery. |
 
 The training clip contains repeated holds. The combined temporal row reports **five flagged frames**, first at **2**. The **three queue peaks** are authored substitutions. The spill failure is a visual decision. These counts answer different questions.
 
 EXR checks also cover NaN and infinity, negative values, values above 30, bounds and premultiplication. Check the shot specification before accepting an exception. The requested-change box adds an outside-region check with separate coverage.
 
-**Gravar relatório** normally writes Markdown under `%TEMP%\rolo_qc` and links a sibling `_folha.png` with up to 12 samples. Check that the PNG was created. Keep both files together and copy them out of the temporary folder before another export. Review source paths and notes before sharing.
+**Save report** normally writes Markdown under `%TEMP%\rolo_qc` and links a sibling `_folha.png` with up to 12 samples. Check that the PNG was created. Keep both files together and copy them out of the temporary folder before another export. Review source paths and notes before sharing.
 
 ## Sessions, annotations and handoff
 
@@ -135,9 +141,9 @@ Run from the application directory with your own paths.
 ~~~powershell
 .\Pulse.exe .\shot_v012.mov --comparar .\shot_v011.mov --modo-comparacao lado-a-lado
 .\Pulse.exe --sequencia .\shot02_v003.mp4 .\shot01_v002.mp4
-.\Pulse.exe .\shot.1001.exr --quadro 1003 --camada diffuse --sem-ocio --mudo --captura .\previa.png
-.\Pulse.exe .\shot.mp4 --in 3 --out 6 --quadro 4 --salvar-sessao .\corte.pulse.json --mudo --captura .\corte.png
-.\Pulse.exe --exportar .\shot.mp4 2 5 .\trecho.mp4
+.\Pulse.exe .\shot.1001.exr --quadro 1003 --camada diffuse --sem-ocio --mudo --captura .\preview.png
+.\Pulse.exe .\shot.mp4 --in 3 --out 6 --quadro 4 --salvar-sessao .\range.pulse.json --mudo --captura .\range.png
+.\Pulse.exe --exportar .\shot.mp4 2 5 .\clip.mp4
 .\Pulse.exe .\shot.mov --mudo --medir 4 --porta 0
 ~~~
 

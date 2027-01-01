@@ -1,4 +1,4 @@
-# Pulse 5 · Manual para Windows x64
+# Pulse 5.1 · Manual para Windows x64
 
 [Início e instalação](../README.pt-BR.md) · [English](manual.md) · [Exercício de QC](#exercício-de-qc) · [Relatório](#interpretar-o-veredito) · [Linha de comando](#exemplos-no-powershell) · [Automação](#automação)
 
@@ -91,7 +91,7 @@ No visor, **Ctrl+arrastar** delimita a caixa do pedido e **Alt+arrastar** escolh
 
 A **fila de shots** lê um `indice.json` preparado. A folha do **F6** mostra os trechos de um único plano. O **checklist** exporta Markdown e PNG. Para testar os três recursos, use os cinco EXRs de *Tears of Steel*.
 
-1. Use os scripts do [repositório atual](https://github.com/neuralcheckpoint/pulse) junto do aplicativo extraído. Siga a [demonstração com EXRs](../README.pt-BR.md#reproduzir-as-capturas) uma vez. Mantenha os arquivos em `plate-demo`. Use Python 3.12 e FFmpeg com `zscale` e `libx264rgb` no PATH.
+1. Extraia o ZIP completo do Pulse 5.1. Siga a [demonstração com EXRs](../README.pt-BR.md#reproduzir-as-capturas) uma vez. Mantenha os arquivos em `plate-demo`. Use Python 3.12 e FFmpeg com `zscale` e `libx264rgb` no PATH.
 2. Na pasta do aplicativo, rode o bloco abaixo. O [queue.py](examples/queue.py) verifica os hashes dos EXRs e cria seis vídeos de exercício sem áudio em 960 × 540, os relatórios locais e o índice. Se a pasta `qc-demo` já existir, ele recusa a gravação. O exercício informa eventos conhecidos e funciona sem o analisador externo `qc_combinado.py`.
 
 ```powershell
@@ -101,7 +101,7 @@ Push-Location .\plate-demo
 try {
     python -B $script
     if ($LASTEXITCODE -ne 0) { throw "queue.py" }
-    & $player --relatorio .\qc-demo\indice.json --mudo
+    & $player --pt --relatorio .\qc-demo\indice.json --mudo
 } finally { Pop-Location }
 ```
 
@@ -153,7 +153,7 @@ O visor Alembic lê Ogawa e desenha malhas em arame. C alterna câmeras e órbit
 
 No menu do botão direito, selecione as faixas, o idioma das barras e da ajuda, o decodificador e o modo leve. Em vídeo SDR compatível, o proxy reduz a resolução durante a reprodução e o quadro volta à resolução original na pausa. Com FFmpeg compatível, a decodificação pode usar D3D11VA e voltar à CPU se necessário. O decodificador de vídeo e o desenho do visor são controles separados.
 
-O mapeamento de tons PQ/HLG começa ligado. Use `--sem-hdr-tm` para desligar e `--hdr-tm` para ligar. O OCIO para vídeo é opcional e tem prioridade quando ativado por `--ocio-video`. Para desativar, use `--sem-ocio-video`. A escolha de idioma também aceita `--pt` e `--en`. Parte dos painéis continua em português.
+O mapeamento de tons PQ/HLG começa ligado. Use `--sem-hdr-tm` para desligar e `--hdr-tm` para ligar. O OCIO para vídeo é opcional e tem prioridade quando ativado por `--ocio-video`. Para desativar, use `--sem-ocio-video`. A escolha de idioma também aceita `--pt` e `--en`. A fila e o relatório acompanham o idioma do visor. Notas e nomes de mídia mantêm o texto original.
 
 ## Exemplos no PowerShell
 

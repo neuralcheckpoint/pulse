@@ -255,14 +255,14 @@ priv fn revisao_qc_json(r:Revisao,seq:[str])->str {
     "{\"medidos\":${r.medidas.len()},\"total\":${r.fonte_total},\"fora_medidos\":${r.fora.len()},\"parcial\":${r.medidas.len()<r.fonte_total},\"erro\":$erro,\"alertas\":[${revisao_juntar(linhas,",")}]}"
 }
 
-priv fn revisao_texto(r:Revisao)->str {
+priv fn revisao_texto(r:Revisao,en:bool)->str {
     if r.origem.is_empty() {return ""}
-    if !r.erro.is_empty() {return r.erro.clone()}
-    if r.proc!=0 {return "Comparando ${r.feitos}/${revisao_total(r)}  ·  Esc"}
-    let origem=match r.origem {"mudancas"=>"Mudanças","graves"=>"Graves","fora"=>"Fora do pedido",_=>"QC"}
+    if !r.erro.is_empty() {return aviso_idioma(en,r.erro)}
+    if r.proc!=0 {return traduz(en,"Comparando ${r.feitos}/${revisao_total(r)}  ·  Esc","Comparing ${r.feitos}/${revisao_total(r)}  ·  Esc")}
+    let origem=match r.origem {"mudancas"=>traduz(en,"Mudanças","Changes"),"graves"=>traduz(en,"Graves","Severe"),"fora"=>traduz(en,"Fora do pedido","Outside requested area"),_=>"QC"}
     let n=r.trechos.len()
     let status=if r.selecionado is .Some(k) {"${k+1}/$n"} else {"$n"}
-    let cobertura=if revisao_parcial(r) {"  ·  ${r.feitos}/${revisao_total(r)} medidos"} else {""}
+    let cobertura=if revisao_parcial(r) {traduz(en,"  ·  ${r.feitos}/${revisao_total(r)} medidos","  ·  ${r.feitos}/${revisao_total(r)} measured")} else {""}
     let teclas=if n==0 {"Esc"} else {"J / Shift+J  ·  F6  ·  Esc"}
     "$origem $status$cobertura  ·  $teclas"
 }
@@ -587,15 +587,15 @@ priv fn revisao_pintar(j:u64,s:Estado,r:Revisao,seq:[str],w:i32,h:i32,foto:bool,
     Win.filtro(dc,4)
     fundo(dc,w,h)
     let area=visor_area(w,h,s.cinema,s.scopes)
-    let parcial=if r.folha_parcial {"  ·  QC parcial"} else {""}
-    let titulo="Trechos   ${r.folha.len()} / ${r.folha_total}$parcial"
+    let parcial=if r.folha_parcial {traduz(s.idioma_en,"  ·  QC parcial","  ·  Partial QC")} else {""}
+    let titulo=traduz(s.idioma_en,"Trechos   ${r.folha.len()} / ${r.folha_total}$parcial","Ranges   ${r.folha.len()} / ${r.folha_total}$parcial")
     let fonte=barra_fonte("Segoe UI",14)
     let fonte_ant=BarraWin.selecionar(dc,fonte)
     let _=BarraWin.fundo(dc,1)
     barra_texto(dc,titulo,BARRA_FORTE,14,area.y+3,w-28,30,0)
-    barra_texto(dc,if w>=520 {"Clique para repetir   ·   Esc para voltar"} else {"Esc"},BARRA_FRACO,14,area.y+3,w-28,30,2)
+    barra_texto(dc,if w>=520 {traduz(s.idioma_en,"Clique para repetir   ·   Esc para voltar","Click to loop   ·   Esc to return")} else {"Esc"},BARRA_FRACO,14,area.y+3,w-28,30,2)
     if r.folha_proc!=0 || r.folha_erro {
-        barra_texto(dc,if r.folha_erro {"Falha na montagem da folha"} else {"Montando folha…"},BARRA_FORTE,12,area.y+area.h/2,w-24,30,1)
+        barra_texto(dc,if r.folha_erro {traduz(s.idioma_en,"Falha na montagem da folha","Could not build contact sheet")} else {traduz(s.idioma_en,"Montando folha…","Building contact sheet…")},BARRA_FORTE,12,area.y+area.h/2,w-24,30,1)
     } else {
         let bytes=r.folha_w*r.folha_h*4
         for k in 0..r.folha.len() {
@@ -609,13 +609,13 @@ priv fn revisao_pintar(j:u64,s:Estado,r:Revisao,seq:[str],w:i32,h:i32,foto:bool,
             let sw=std.num.max(1,(r.folha_w.to_f64()*escala).to_i32())
             let sh=std.num.max(1,(r.folha_h.to_f64()*escala).to_i32())
             barra_ret(dc,0x232323,c.x,c.y,c.w,c.h)
-            if falha {barra_texto(dc,"Quadro ilegível",BARRA_AMBAR,c.x,c.y,c.w,ih,1)}
+            if falha {barra_texto(dc,traduz(s.idioma_en,"Quadro ilegível","Unreadable frame"),BARRA_AMBAR,c.x,c.y,c.w,ih,1)}
             else {let _=imagem(dc,r.folha_pixels.view_of()[idx+1..idx+1+bytes],c.x+(c.w-sw)/2,c.y+(ih-sh)/2,sw,sh,r.folha_w.to_i32(),r.folha_h.to_i32())}
             let i=revisao_numero(seq,a.ini)
             let f=revisao_numero(seq,a.fim)
             let rotulo=if i==f {"$i"} else {"$i – $f"}
             barra_ret(dc,if a.grave || falha {0x5262fa} else {BARRA_AMBAR},c.x,c.y+ih,3,23)
-            barra_texto(dc,"$rotulo   ${a.motivo}",BARRA_FORTE,c.x+8,c.y+ih,c.w-10,23,0)
+            barra_texto(dc,"$rotulo   ${checklist_motivo(s.idioma_en,a.motivo)}",BARRA_FORTE,c.x+8,c.y+ih,c.w-10,23,0)
         }
     }
     if sobre.menu.aberto {menu_pintar(dc,sobre.menu,area,sobre.itens,s.idioma_en)}

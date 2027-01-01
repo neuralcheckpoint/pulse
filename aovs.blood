@@ -127,7 +127,7 @@ priv fn luzes_reencadrar(mut s:Estado) {
     s.visor.pan_y=0.0
 }
 
-priv fn luzes_pintar(dc:u64,a:RetVisor,l:MixerLuzes,camada:str) needs { BarraWin } {
+priv fn luzes_pintar(dc:u64,a:RetVisor,l:MixerLuzes,camada:str,en:bool) needs { BarraWin } {
     if a.w==0 {return}
     let guardado=BarraWin.salvar(dc)
     BarraWin.fundo(dc,1)
@@ -135,7 +135,7 @@ priv fn luzes_pintar(dc:u64,a:RetVisor,l:MixerLuzes,camada:str) needs { BarraWin
     if fonte!=0 {BarraWin.selecionar(dc,fonte)}
     barra_ret(dc,BARRA_MOLDURA,a.x,a.y,a.w,a.h)
     barra_ret(dc,BARRA_LINHA,a.x,a.y,1,a.h)
-    barra_texto(dc,if camada==l.base {"Luzes · Shift+L"} else {"Ver a beauty"},BARRA_AMBAR,a.x+8,a.y,a.w-16,32,0)
+    barra_texto(dc,if camada==l.base {traduz(en,"Luzes · Shift+L","Lights · Shift+L")} else {traduz(en,"Ver a beauty","View the beauty")},BARRA_AMBAR,a.x+8,a.y,a.w-16,32,0)
     let linhas=luzes_linhas(a)
     let primeiro=luzes_primeiro(l,linhas)
     let rotulos:Vec<str>=["−","+","R","G","B","S","M"]
@@ -157,7 +157,7 @@ priv fn luzes_pintar(dc:u64,a:RetVisor,l:MixerLuzes,camada:str) needs { BarraWin
             barra_texto(dc,texto,if aceso {BARRA_AMBAR} else {BARRA_TEXTO},x,y+24,fim-x,22,1)
         }
     }
-    barra_texto(dc,"Original   ·   RGB: esq − / dir +",BARRA_TEXTO,a.x+8,a.y+a.h-28,a.w-16,26,0)
+    barra_texto(dc,traduz(en,"Original   ·   RGB: esq − / dir +","Original   ·   RGB: left − / right +"),BARRA_TEXTO,a.x+8,a.y+a.h-28,a.w-16,26,0)
     BarraWin.restaurar(dc,guardado)
     if fonte!=0 {let _=BarraWin.apagar(fonte)}
 }
@@ -276,14 +276,14 @@ priv fn cripto_ambar(mut frame:[u8],mascara:[u8]) {
     }
 }
 
-priv fn cripto_texto(c:CriptoExr,conjuntos:Vec<str>,tocando:bool)->str {
+priv fn cripto_texto(c:CriptoExr,conjuntos:Vec<str>,tocando:bool,en:bool)->str {
     if !c.ligado && c.ids.is_empty() {return ""}
-    if tocando {return if c.ligado {"Cryptomatte  ·  pause para escolher"} else {""}}
-    if conjuntos.is_empty() {return "Este EXR não tem Cryptomatte"}
+    if tocando {return if c.ligado {traduz(en,"Cryptomatte  ·  pause para escolher","Cryptomatte  ·  pause to pick")} else {""}}
+    if conjuntos.is_empty() {return traduz(en,"Este EXR não tem Cryptomatte","This EXR has no Cryptomatte")}
     let nome=conjuntos[c.conjunto].split(".")
     let curto=nome[nome.len()-1]
-    let troca=if conjuntos.len()>1 {"  ·  Shift+K troca"} else {""}
-    if c.nomes.is_empty() {"$curto  ·  clique escolhe  ·  Shift+clique alterna  ·  K sai$troca"}
+    let troca=if conjuntos.len()>1 {traduz(en,"  ·  Shift+K troca","  ·  Shift+K switches")} else {""}
+    if c.nomes.is_empty() {traduz(en,"$curto  ·  clique escolhe  ·  Shift+clique alterna  ·  K sai$troca","$curto  ·  click to pick  ·  Shift+click to toggle  ·  K to exit$troca")}
     else {"$curto  ·  ${c.nomes}$troca"}
 }
 

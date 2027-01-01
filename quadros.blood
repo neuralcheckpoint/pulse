@@ -195,16 +195,16 @@ priv fn quadro_destino(j:u64,q:u64)->Option<str> needs {QuadroWin} {
     .Some(std.sys.utf16_slice_to_utf8(caminho[0..fim]) ?? "")
 }
 
-priv fn quadro_salvar_png(j:u64,pixels:[u8],q:u64,w:i32,h:i32)->str needs {QuadroWin,std.sys.Fs} {
-    if pixels.is_empty() {return "Sem quadro para salvar"}
+priv fn quadro_salvar_png(j:u64,pixels:[u8],q:u64,w:i32,h:i32,en:bool)->str needs {QuadroWin,std.sys.Fs} {
+    if pixels.is_empty() {return traduz(en,"Sem quadro para salvar","No frame to save")}
     let .Some(destino) = quadro_destino(j,q) else {return ""}
-    if destino.is_empty() {return "Falha ao escolher o destino do PNG"}
+    if destino.is_empty() {return traduz(en,"Falha ao escolher o destino do PNG","Could not select a PNG destination")}
     let png = png_rgba(pixels,w,h)
-    if png.is_empty() {return "Falha ao codificar o PNG"}
+    if png.is_empty() {return traduz(en,"Falha ao codificar o PNG","Could not encode PNG")}
     try {
         std.sys.Fs.write(destino,png)?
-        "Quadro ${q} salvo"
-    } catch {std.sys.IoError { .. } => "Falha ao salvar o PNG"}
+        traduz(en,"Quadro ${q} salvo","Frame ${q} saved")
+    } catch {std.sys.IoError { .. } => traduz(en,"Falha ao salvar o PNG","Could not save PNG")}
 }
 
 test "Frame Store guarda quatro quadros independentes e alterna o slot ativo" {

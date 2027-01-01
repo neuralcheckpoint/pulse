@@ -214,10 +214,10 @@ priv fn marcador_saltar(mut s:Estado,lista:[Marcacao],seq:Vec<str>,w:i32,h:i32,x
     false
 }
 
-priv fn marcador_dica(m:Marcacao)->str {
+priv fn marcador_dica(m:Marcacao,en:bool)->str {
     let n = m.quadro
     let t = m.texto
-    "fr $n: $t"
+    traduz(en,"fr $n: $t","frame $n: $t")
 }
 
 priv fn marcadores_pintar(dc:u64,lista:[Marcacao],seq:Vec<str>,s:Estado,w:i32,h:i32,com_notas:bool,mostrar_dica:bool) needs {BarraWin} {
@@ -234,7 +234,7 @@ priv fn marcadores_pintar(dc:u64,lista:[Marcacao],seq:Vec<str>,s:Estado,w:i32,h:
     let fonte = barra_fonte("Segoe UI",13)
     if fonte!=0 {BarraWin.selecionar(dc,fonte)}
     BarraWin.fundo(dc,1)
-    let texto = barra_nome(dc,marcador_dica(lista[i]),w-24)
+    let texto = barra_nome(dc,marcador_dica(lista[i],s.idioma_en),w-24)
     let tamanho = std.num.min((w-12).to_i64(),barra_medir(dc,texto).to_i64()+10).to_i32()
     let x = std.num.clamp(marcador_x(quadro,s.total,w)-tamanho/2,6,w-6-tamanho)
     barra_ret(dc,BARRA_MOLDURA,x,h-78,tamanho,20)
@@ -261,7 +261,8 @@ test "marcadores usam o número da EXR e saltam para o índice correspondente" {
     assert marcador_saltar(mut s,marcas,seq,w,h,x,h-9)
     assert s.quadro==1 && !s.tocando
     assert !marcador_saltar(mut s,marcas,seq,w,h,lacuna,h-16) && s.quadro==1
-    assert marcador_dica(marcas[1])=="fr 1015: Rever borda"
+    assert marcador_dica(marcas[1],false)=="fr 1015: Rever borda"
+    assert marcador_dica(marcas[1],true)=="frame 1015: Rever borda"
     let video:Vec<Marcacao> = [Marcacao {quadro:2,texto:"Corte"}]
     assert marcador_alvo(video,[],3,w,h,x,h-9,false) is .Some((0,1))
 }
@@ -303,3 +304,23 @@ priv fn pintar_notas(dc:u64,doc:Sessao,n:u64,r:RetVisor,iw:i32,ih:i32) needs {Wi
     let _ = Win.apagar(pena)
 }
 
+
+priv fn sessao_aviso_visor(texto:str,en:bool)->str {
+    if !en {return texto.clone()}
+    match texto {
+       "Sessão salva"=>traduz(en,"Sessão salva","Session saved"),
+       "Erro ao salvar sessão"=>traduz(en,"Erro ao salvar sessão","Could not save session"),
+       "Não foi possível gravar a sessão."=>traduz(en,"Não foi possível gravar a sessão.","Could not save session."),
+       "Sessão inválida ou ilegível."=>traduz(en,"Sessão inválida ou ilegível.","Invalid or unreadable session."),
+       "Uma fonte da sessão não pôde ser decodificada."=>traduz(en,
+           "Uma fonte da sessão não pôde ser decodificada.","Could not decode a source in this session."),
+       "Escolha uma sessão .pulse.json ou .rolo.json"=>traduz(en,
+           "Escolha uma sessão .pulse.json ou .rolo.json","Choose a .pulse.json or .rolo.json session"),
+       _=>texto.clone(),
+    }
+}
+
+test "Avisos de sessão mantêm o texto original em português" {
+    assert sessao_aviso_visor("Sessão salva",false)=="Sessão salva"
+    assert sessao_aviso_visor("Sessão salva",true)=="Session saved"
+}

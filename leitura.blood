@@ -24,12 +24,13 @@ priv fn fila_ponte_path() -> str needs { VideoWin } {
     ""
 }
 
-priv fn fila_iniciar(indice: str, acao: str, item: u64) -> u64 needs { VideoWin } {
+priv fn fila_iniciar(indice: str, acao: str, item: u64,en:bool) -> u64 needs { VideoWin } {
     if indice.is_empty() || indice.contains("\0") { return 0 }
     let ponte = fila_ponte_path()
     if ponte.is_empty() { return 0 }
     let args: Vec<str> = ["-B", "-X", "utf8", ponte, acao.clone(), indice.clone()]
     if item > 0 { args.push("$item") }
+    if en { args.push("--lang=en") }
     video_spawn("python.exe", args)
 }
 
@@ -128,13 +129,13 @@ priv fn fila_linha_shot(campos: Vec<str>) -> Option<ShotQC> {
 }
 
 priv fn fila_listar(mut f: FilaQC, indice: str) -> bool needs { VideoWin } {
-    f.aviso = "Não foi possível iniciar a leitura do relatório QC."
-    let handle = fila_iniciar(indice, "lista", 0)
+    f.aviso = traduz(f.idioma_en,"Não foi possível iniciar a leitura do relatório QC.","Could not start reading the QC report.")
+    let handle = fila_iniciar(indice, "lista", 0,f.idioma_en)
     if handle == 0 { return false }
     defer video_stop(handle)
     let saida = FilaSaida { handle: handle, bytes: Vec.filled(32768, 0) }
     let shots: Vec<ShotQC> = []
-    f.aviso = "Resposta inválida ao listar o relatório QC."
+    f.aviso = traduz(f.idioma_en,"Resposta inválida ao listar o relatório QC.","Invalid response while listing the QC report.")
     while true {
         let linha = fila_linha(mut saida, 8192)
         if linha.is_empty() { break }
@@ -178,7 +179,7 @@ priv fn fila_mesmos_ordinais(a: [u64], b: [u64]) -> bool {
 
 priv fn fila_ler_selecionado(mut f: FilaQC, mini: bool) -> bool needs { VideoWin } {
     if f.selecionado >= f.shots.len() {
-        f.aviso = "Selecione um shot do relatório QC."
+        f.aviso = traduz(f.idioma_en,"Selecione um shot do relatório QC.","Select a shot from the QC report.")
         return false
     }
     let shot = f.shots[f.selecionado]
@@ -187,12 +188,12 @@ priv fn fila_ler_selecionado(mut f: FilaQC, mini: bool) -> bool needs { VideoWin
         return false
     }
     if !mini && (f.nova.is_empty() || f.aprovada.is_empty()) {
-        f.aviso = "Carregue as miniaturas do shot antes de abrir a comparação."
+        f.aviso = traduz(f.idioma_en,"Carregue as miniaturas do shot antes de abrir a comparação.","Load the shot thumbnails before opening the comparison.")
         return false
     }
-    f.aviso = "Não foi possível iniciar a leitura do shot."
+    f.aviso = traduz(f.idioma_en,"Não foi possível iniciar a leitura do shot.","Could not start reading the shot.")
     let acao = if mini { "mini" } else { "validar" }
-    let handle = fila_iniciar(f.indice, acao, f.selecionado + 1)
+    let handle = fila_iniciar(f.indice, acao, f.selecionado + 1,f.idioma_en)
     if handle == 0 { return false }
     defer video_stop(handle)
     let saida = FilaSaida { handle: handle, bytes: Vec.filled(32768, 0) }
@@ -203,21 +204,21 @@ priv fn fila_ler_selecionado(mut f: FilaQC, mini: bool) -> bool needs { VideoWin
         f.aviso = erro
         return false
     }
-    f.aviso = "Resposta inválida ao ler o shot."
+    f.aviso = traduz(f.idioma_en,"Resposta inválida ao ler o shot.","Invalid response while reading the shot.")
     if saida.falha || campos.len() != 4 { return false }
     if !fila_caminho_absoluto(campos[0]) || !fila_caminho_absoluto(campos[1]) { return false }
     let .Some(total) = fila_decimal(campos[2]) else { return false }
     let .Some(alertas) = fila_ordinais(campos[3], total) else { return false }
     if total != shot.total || !fila_mesmos_ordinais(alertas, shot.alertas) ||
         (!mini && (campos[0] != f.nova || campos[1] != f.aprovada)) {
-        f.aviso = "O shot mudou no relatório QC. Abra o índice novamente."
+        f.aviso = traduz(f.idioma_en,"O shot mudou no relatório QC. Abra o índice novamente.","The shot changed in the QC report. Reopen the index.")
         return false
     }
     if mini {
         let quantidade = std.num.max(1, alertas.len())
         let pixels: Vec<u8> = Vec.filled(quantidade * 384 * 216 * 4, 0)
         if !fila_pixels(saida, mut pixels) || !fila_exit_ok(handle) {
-            f.aviso = "Miniaturas incompletas ou inválidas no relatório QC."
+            f.aviso = traduz(f.idioma_en,"Miniaturas incompletas ou inválidas no relatório QC.","The QC report has incomplete or invalid thumbnails.")
             return false
         }
         f.miniaturas = move pixels

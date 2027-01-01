@@ -43,7 +43,7 @@ priv fn fila_abrir(mut f:FilaQC)->Option<u64> needs { VideoWin } {
  let .Some(ordinal) = fila_ordinal(f) else {return .None}
  if !fila_validar(mut f) {return .None}
  if f.nova.is_empty() || f.aprovada.is_empty() {
-    f.aviso = "O par A/B deste shot está indisponível."
+    f.aviso = traduz(f.idioma_en,"O par A/B deste shot está indisponível.","The A/B pair for this shot is unavailable.")
     return .None
  }
  .Some(ordinal)

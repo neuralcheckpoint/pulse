@@ -299,11 +299,20 @@ priv fn abc_frustum(dc:u64,olho:AbcOlho,cam:AbcCamera,tam:f64,perto:f64,cx:f64,c
     let _ = BarraWin.apagar(pena)
 }
 
-pub fn abc_desenhar(dc:u64,cena:AbcCena,w:i32,y:i32,h:i32,plate:Comparacao) needs { BarraWin, AbcWin, Win } {
+priv fn abc_aviso_visor(texto:str,en:bool)->str {
+    match texto {
+        "Não foi possível ler o arquivo Alembic."=>traduz(en,"Não foi possível ler o arquivo Alembic.","Could not read the Alembic file."),
+        "Alembic inválido ou formato diferente de Ogawa."=>traduz(en,"Alembic inválido ou formato diferente de Ogawa.","Invalid Alembic file or unsupported format (Ogawa required)."),
+        "Não foi possível ler a geometria deste quadro."=>traduz(en,"Não foi possível ler a geometria deste quadro.","Could not read geometry for this frame."),
+        _=>texto.clone(),
+    }
+}
+
+pub fn abc_desenhar(dc:u64,cena:AbcCena,w:i32,y:i32,h:i32,plate:Comparacao,en:bool) needs { BarraWin, AbcWin, Win } {
     if w <= 0 || h <= 0 {return}
     let .Some(q) = cena.quadro else {
         let modo = BarraWin.fundo(dc,1)
-        barra_texto(dc,cena.aviso,0x9898e8,12,y+12,w-24,20,0)
+        barra_texto(dc,abc_aviso_visor(cena.aviso,en),0x9898e8,12,y+12,w-24,20,0)
         let _ = BarraWin.fundo(dc,modo)
         return
     }
@@ -361,14 +370,14 @@ pub fn abc_desenhar(dc:u64,cena:AbcCena,w:i32,y:i32,h:i32,plate:Comparacao) need
     let _ = BarraWin.fundo(dc,1)
     let fonte = barra_fonte("Segoe UI",13)
     if fonte != 0 {let _ = BarraWin.selecionar(dc,fonte)}
-    let texto = "${q.malhas} malhas · ${q.arestas} arestas"
+    let texto = traduz(en,"${q.malhas} malhas · ${q.arestas} arestas","${q.malhas} meshes · ${q.arestas} edges")
     barra_texto(dc,texto,0xc8c8c8,12,y+12,w-24,20,0)
     if !q.cameras.is_empty() {
         let c = q.cameras[if camera_ativa {cena.vista-1} else {0}]
-        let info = if !camera_ativa {"C olha pela câmera"} else if cena.vista == q.cameras.len() {"C volta à órbita"} else {"C passa à próxima"}
+        let info = if !camera_ativa {traduz(en,"C olha pela câmera","C switches to camera")} else if cena.vista == q.cameras.len() {traduz(en,"C volta à órbita","C returns to orbit")} else {traduz(en,"C passa à próxima","C switches to next camera")}
         barra_texto(dc,"${c.nome} · $info",0x4fa6d6,12,y+32,w-24,20,0)
     }
-    barra_texto(dc,"Arrastar gira · botão do meio move · roda aproxima · duplo clique enquadra",0x9a9a9a,12,y+h-24,w-24,20,0)
+    barra_texto(dc,traduz(en,"Arrastar gira · botão do meio move · roda aproxima · duplo clique enquadra","Drag to orbit · middle button to pan · wheel to zoom · double-click to fit"),0x9a9a9a,12,y+h-24,w-24,20,0)
     let _ = BarraWin.restaurar(dc,estado_legenda)
     if fonte != 0 {let _ = BarraWin.apagar(fonte)}
 }

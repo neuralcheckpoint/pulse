@@ -214,6 +214,15 @@ test "Índices de legenda embutida preservam todas as faixas" {
     assert nomes[1] == "Legenda 2 (subrip)"
 }
 
+priv fn legenda_aviso_visor(texto:str,en:bool)->str {
+    match texto {
+        "Não foi possível iniciar o leitor de legendas."=>traduz(en,"Não foi possível iniciar o leitor de legendas.","Could not start the subtitle reader."),
+        "Tempo ou tamanho máximo de legenda excedido."=>traduz(en,"Tempo ou tamanho máximo de legenda excedido.","Subtitle time or size limit exceeded."),
+        "Falha ao ler a faixa de legendas. A faixa precisa ter texto e estar disponível."=>traduz(en,"Falha ao ler a faixa de legendas. A faixa precisa ter texto e estar disponível.","Could not read the subtitle track. The track must contain accessible text."),
+        _=>texto.clone(),
+    }
+}
+
 pub fn legenda_pintar(dc: u64, texto: str, w: i32, fundo: i32) needs { BarraWin } {
     if texto.is_empty() || w < 80 || fundo < 64 { return }
     let tamanho = std.num.max(16, std.num.min(28, w / 48))
@@ -240,4 +249,9 @@ pub fn legenda_pintar(dc: u64, texto: str, w: i32, fundo: i32) needs { BarraWin 
     }
     let _ = BarraWin.restaurar(dc, estado)
     let _ = BarraWin.apagar(font)
+}test "Avisos de legenda traduzem apenas mensagens conhecidas" {
+    let original="Não foi possível iniciar o leitor de legendas."
+    assert legenda_aviso_visor(original,false)==original
+    assert legenda_aviso_visor(original,true)=="Could not start the subtitle reader."
+    assert legenda_aviso_visor("Legenda do cliente",true)=="Legenda do cliente"
 }

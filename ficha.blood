@@ -215,7 +215,22 @@ priv fn ficha_rolar(mut f:FichaGeracao,subir:bool) {
     else if f.inicio+1<f.linhas.len() {f.inicio+=1}
 }
 
-priv fn ficha_pintar(dc:u64,f:FichaGeracao,x:i32,y:i32,w:i32,h:i32) needs {Win,BarraWin} {
+priv fn ficha_aviso_visor(texto:str,en:bool)->str {
+    match texto {
+        "Sem dados do ComfyUI no arquivo."=>traduz(en,"Sem dados do ComfyUI no arquivo.","No ComfyUI data in this file."),
+        "Workflow do ComfyUI disponível."=>traduz(en,"Workflow do ComfyUI disponível.","ComfyUI workflow available."),
+        "EXR: ficha de geração indisponível."=>traduz(en,"EXR: ficha de geração indisponível.","Generation info unavailable for EXR."),
+        "Não foi possível ler os metadados do PNG."=>traduz(en,"Não foi possível ler os metadados do PNG.","Could not read PNG metadata."),
+        "Não foi possível ler a mídia."=>traduz(en,"Não foi possível ler a mídia.","Could not read the media file."),
+        "Não foi possível iniciar o ffprobe."=>traduz(en,"Não foi possível iniciar o ffprobe.","Could not start ffprobe."),
+        "Lendo metadados…"=>traduz(en,"Lendo metadados…","Reading metadata…"),
+        "Tempo ou tamanho máximo dos metadados excedido."=>traduz(en,"Tempo ou tamanho máximo dos metadados excedido.","Metadata time or size limit exceeded."),
+        "Não foi possível ler os metadados com ffprobe."=>traduz(en,"Não foi possível ler os metadados com ffprobe.","ffprobe could not read metadata."),
+        _=>texto.clone(),
+    }
+}
+
+priv fn ficha_pintar(dc:u64,f:FichaGeracao,x:i32,y:i32,w:i32,h:i32,en:bool) needs {Win,BarraWin} {
     if !f.aberta || w<48 || h<32 {return}
     let salvo=BarraWin.salvar(dc)
     defer {if salvo!=0 {let _=BarraWin.restaurar(dc,salvo)}}
@@ -224,17 +239,18 @@ priv fn ficha_pintar(dc:u64,f:FichaGeracao,x:i32,y:i32,w:i32,h:i32) needs {Win,B
     barra_ret(dc,BARRA_LINHA,x,y,1,h)
     let fonte=barra_fonte("Segoe UI",14)
     let anterior=if fonte!=0 {BarraWin.selecionar(dc,fonte)} else {0}
-    barra_texto(dc,"FICHA",BARRA_FRACO,x+12,y+4,w-24,22,0)
+    barra_texto(dc,traduz(en,"FICHA","GENERATION INFO"),BARRA_FRACO,x+12,y+4,w-24,22,0)
     barra_texto(dc,"P",BARRA_FRACO,x+12,y+4,w-24,22,2)
     let topo=y+28
     if !f.aviso.is_empty() {
-        barra_texto(dc,f.aviso,BARRA_TEXTO,x+12,topo,w-24,22,0x8800)
+        barra_texto(dc,ficha_aviso_visor(f.aviso,en),BARRA_TEXTO,x+12,topo,w-24,22,0x8800)
         topo+=24
     }
     for i in f.inicio..f.linhas.len() {
         if topo+30>y+h {break}
         let item=f.linhas[i]
-        barra_texto(dc,item.titulo,BARRA_FRACO,x+12,topo,w-24,19,0x8800)
+        let titulo=if item.tipo==3 {traduz(en,"Modelo","Model")} else {item.titulo.clone()}
+        barra_texto(dc,titulo,BARRA_FRACO,x+12,topo,w-24,19,0x8800)
         let texto=barra_utf16(item.texto)
         let ret:Vec<i32>=[x+12,topo+20,x+w-12,y+h]
         BarraWin.fundo(dc,1)

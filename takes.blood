@@ -220,6 +220,45 @@ priv fn take_desenhar(dc:u64,s:Estado,r:TakeRect,pix:[u8],iw:i32,ih:i32,pronta:b
  imagem(dc,cor,x,y,w,h,iw,ih)
 }
 
+priv fn takes_aviso_visor(texto:str,en:bool)->str {
+    if !en {return texto.clone()}
+    let entrou=" entrou nos favoritos."
+    let saiu=" saiu dos favoritos."
+    let falha="Não foi possível abrir o vídeo "
+    if texto.ends_with(entrou) {return "${texto[0..texto.len()-entrou.len()]} added to favorites."}
+    if texto.ends_with(saiu) {return "${texto[0..texto.len()-saiu.len()]} removed from favorites."}
+    if texto.starts_with(falha) {return "Could not open video ${texto[falha.len()..texto.len()]}"}
+    let movido=" foi para "
+    let indice=texto.find(movido) ?? texto.len()
+    if indice<texto.len() {
+        let antes=texto[0..indice]
+        let depois=texto[indice+movido.len()..texto.len()].clone()
+        let destino=depois.replace(" (falha no log de movimentos)"," (move log could not be written)")
+        return "$antes moved to $destino"
+    }
+    let falha_descarte="Não moveu "
+    if texto.starts_with(falha_descarte) {return "Could not move ${texto[falha_descarte.len()..texto.len()]}"}
+    match texto {
+        "A grade exige 2 a 8 vídeos."=>traduz(en,"A grade exige 2 a 8 vídeos.","The grid requires 2 to 8 videos."),
+        "Não foi possível ler _FAVORITOS.txt."=>traduz(en,"Não foi possível ler _FAVORITOS.txt.","Could not read _FAVORITOS.txt."),
+        "Não foi possível gravar _FAVORITOS.txt."=>traduz(en,"Não foi possível gravar _FAVORITOS.txt.","Could not save _FAVORITOS.txt."),
+        "Sem take selecionado na grade aberta."=>traduz(en,"Sem take selecionado na grade aberta.","No take selected in the open grid."),
+        "Escolha um take de vídeo regular em disco local."=>traduz(en,"Escolha um take de vídeo regular em disco local.","Choose a regular video file on a local drive."),
+        "O take também é usado como outra fonte. Feche a comparação antes do descarte."=>traduz(en,"O take também é usado como outra fonte. Feche a comparação antes do descarte.","This take is also used as another source. Close the comparison before discarding."),
+        "O take ocupa mais de uma célula da grade."=>traduz(en,"O take ocupa mais de uma célula da grade.","This take is in more than one grid cell."),
+        "O take já está em 90_DESCARTE."=>traduz(en,"O take já está em 90_DESCARTE.","This take is already in 90_DESCARTE."),
+        "90_DESCARTE não é uma pasta regular do shot."=>traduz(en,"90_DESCARTE não é uma pasta regular do shot.","90_DESCARTE is not a regular shot folder."),
+        "Nenhuma pasta 90_DESCARTE acima do take. Nada movido."=>traduz(en,"Nenhuma pasta 90_DESCARTE acima do take. Nada movido.","No 90_DESCARTE folder above the take. No file was moved."),
+        "A origem ou 90_DESCARTE mudou. Nada movido."=>traduz(en,"A origem ou 90_DESCARTE mudou. Nada movido.","The source or 90_DESCARTE changed. No file was moved."),
+        "A pasta do dia em 90_DESCARTE é inválida. Nada movido."=>traduz(en,"A pasta do dia em 90_DESCARTE é inválida. Nada movido.","The date folder in 90_DESCARTE is invalid. No file was moved."),
+        "A origem ou a pasta de descarte mudou. Nada movido."=>traduz(en,"A origem ou a pasta de descarte mudou. Nada movido.","The source or discard folder changed. No file was moved."),
+        "Nenhum nome livre para o take em 90_DESCARTE. Nada movido."=>traduz(en,"Nenhum nome livre para o take em 90_DESCARTE. Nada movido.","No available name for the take in 90_DESCARTE. No file was moved."),
+        "Envie o descarte separado da abertura da grade e da ação de favorito."=>traduz(en,"Envie o descarte separado da abertura da grade e da ação de favorito.","Discard takes separately from opening the grid or changing favorites."),
+        "Conclua a exportação ou revisão em andamento antes de descartar."=>traduz(en,"Conclua a exportação ou revisão em andamento antes de descartar.","Finish the current export or review before discarding."),
+        _=>texto.clone(),
+    }
+}
+
 priv fn takes_pintar(dc:u64,s:Estado,grade:Takes,a:[u8],iw:i32,ih:i32,w:i32,y:i32,h:i32)->bool needs {Win,BarraWin} {
  if w <= 0 || h <= 0 {return false}
  let apresentou = false
@@ -242,13 +281,13 @@ priv fn takes_pintar(dc:u64,s:Estado,grade:Takes,a:[u8],iw:i32,ih:i32,w:i32,y:i3
     let pintou = if k == 0 {take_desenhar(dc,s,r,a,iw,ih,s.video_cor_pronta)}
        else if celula.quadro != std.u64.MAX {take_desenhar(dc,s,r,celula.pixels,celula.info.w,celula.info.h,celula.cor_pronta)}
        else {
-          let estado = if celula.falha == std.u64.MAX {"Lendo…"} else {"Quadro indisponível"}
+          let estado = if celula.falha == std.u64.MAX {traduz(s.idioma_en,"Lendo…","Loading…")} else {traduz(s.idioma_en,"Quadro indisponível","Frame unavailable")}
           barra_texto(dc,estado,cor,r.x+5,r.y+22,r.w-10,r.h-24,1)
           false
        }
     apresentou = apresentou || pintou
  }
- if !grade.aviso.is_empty() {barra_texto(dc,grade.aviso,BARRA_TEXTO,8,y+h-20,w-16,20,0x8000)}
+ if !grade.aviso.is_empty() {barra_texto(dc,takes_aviso_visor(grade.aviso,s.idioma_en),BARRA_TEXTO,8,y+h-20,w-16,20,0x8000)}
  apresentou
 }
 
@@ -427,3 +466,8 @@ priv fn take_mover_descarte(d:DescarteTake,prazo:u64)->Result<str,str> needs {Wi
  .Err("Nenhum nome livre para o take em 90_DESCARTE. Nada movido.")
 }
 
+
+test "Aviso de takes muda o idioma e preserva o nome do arquivo" {
+    assert takes_aviso_visor("luz_é.mov entrou nos favoritos.",true)=="luz_é.mov added to favorites."
+    assert takes_aviso_visor("luz_é.mov entrou nos favoritos.",false)=="luz_é.mov entrou nos favoritos."
+}

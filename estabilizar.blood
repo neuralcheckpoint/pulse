@@ -202,16 +202,26 @@ priv fn estab_ret(e:Estab,r:RetVisor,iw:i32,ih:i32)->RetVisor {
               y:r.y-std.f64.round(e.dy*r.h.to_f64()/ih.to_f64()).to_i32(),w:r.w,h:r.h}
 }
 
-priv fn estab_decimal(x:f64)->str {
+priv fn estab_decimal(x:f64,en:bool)->str {
     let n=std.f64.round(std.f64.abs(x)*10.0).to_u64()
     let sinal=if x<0.0 {"-"} else {"+"}
     let inteiro=n/10
     let dec=n%10
-    "$sinal$inteiro,$dec"
+    if en {"$sinal$inteiro.$dec"} else {"$sinal$inteiro,$dec"}
 }
 
-priv fn estab_pintar(dc:u64,e:Estab,area:RetVisor,r:RetVisor,iw:i32,ih:i32) needs {Win,BarraWin} {
-    if !e.aviso.is_empty() {barra_texto(dc,e.aviso,BARRA_AMBAR,area.x,area.y+6,area.w,22,1)}
+priv fn estab_aviso_visor(texto:str,en:bool)->str {
+    match texto {
+        "o quadro ainda não foi lido"=>traduz(en,"o quadro ainda não foi lido","Frame not loaded yet"),
+        "ponto sem textura: escolha um canto ou detalhe"=>traduz(en,"ponto sem textura: escolha um canto ou detalhe","Point has no texture. Pick a corner or detail."),
+        "ponto fora do quadro"=>traduz(en,"ponto fora do quadro","Point is outside the frame"),
+        "o quadro linear ainda não foi lido"=>traduz(en,"o quadro linear ainda não foi lido","Linear frame not loaded yet"),
+        _=>texto.clone(),
+    }
+}
+
+priv fn estab_pintar(dc:u64,e:Estab,area:RetVisor,r:RetVisor,iw:i32,ih:i32,en:bool) needs {Win,BarraWin} {
+    if !e.aviso.is_empty() {barra_texto(dc,estab_aviso_visor(e.aviso,en),BARRA_AMBAR,area.x,area.y+6,area.w,22,1)}
     if !e.ativo || iw<=0 || ih<=0 {return}
     let x=r.x+std.f64.round((e.x+e.dx)*r.w.to_f64()/iw.to_f64()).to_i32()
     let y=r.y+std.f64.round((e.y+e.dy)*r.h.to_f64()/ih.to_f64()).to_i32()
@@ -230,9 +240,9 @@ priv fn estab_pintar(dc:u64,e:Estab,area:RetVisor,r:RetVisor,iw:i32,ih:i32) need
     barra_ret(dc,cor,x+9,y,6,1)
     barra_ret(dc,cor,x,y-14,1,6)
     barra_ret(dc,cor,x,y+9,1,6)
-    let dx=estab_decimal(e.dx)
-    let dy=estab_decimal(-e.dy)
-    let rotulo=if e.perdido {"perdido: o ponto sumiu ou mudou demais"} else {"estab  dx $dx  dy $dy"}
+    let dx=estab_decimal(e.dx,en)
+    let dy=estab_decimal(-e.dy,en)
+    let rotulo=if e.perdido {traduz(en,"perdido: o ponto sumiu ou mudou demais","Lost: point disappeared or changed too much")} else {traduz(en,"estab  dx $dx  dy $dy","stab  dx $dx  dy $dy")}
     visor_placa(dc,rotulo,cor,x+18,y+10,false)
 }
 

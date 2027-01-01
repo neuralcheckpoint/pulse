@@ -105,7 +105,7 @@ priv fn visor_placa(dc:u64,nome:str,cor:u32,x:i32,y:i32,direita:bool) needs { Ba
     barra_texto(dc,nome,cor,inicio+5,y,largura-10,18,0)
 }
 
-priv fn visor_guias(dc:u64,r:RetVisor,v:ControleVisor) needs { BarraWin, Win } {
+priv fn visor_guias(dc:u64,r:RetVisor,v:ControleVisor,en:bool) needs { BarraWin, Win } {
     if v.recorte == 0 && !v.segura {return}
     let guardado = BarraWin.salvar(dc)
     let fonte = barra_fonte("Segoe UI",13)
@@ -126,8 +126,8 @@ priv fn visor_guias(dc:u64,r:RetVisor,v:ControleVisor) needs { BarraWin, Win } {
         visor_contorno(dc,acao,cor)
         visor_contorno(dc,titulo,cor)
         if segura.w > 96 && segura.h > 60 {
-            visor_placa(dc,"ação",cor,acao.x+3,acao.y+acao.h-21,false)
-            visor_placa(dc,"título",cor,titulo.x+titulo.w-3,titulo.y+3,true)
+            visor_placa(dc,traduz(en,"ação","action"),cor,acao.x+3,acao.y+acao.h-21,false)
+            visor_placa(dc,traduz(en,"título","title"),cor,titulo.x+titulo.w-3,titulo.y+3,true)
         }
         let cx = segura.x+segura.w/2
         let cy = segura.y+segura.h/2

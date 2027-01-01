@@ -3,6 +3,7 @@ priv struct ShotQC {
     nome:str, erro:str, total:u64, alertas:Vec<u64>,
 }
 priv struct FilaQC {
+    idioma_en:bool=false,
     indice:str, shots:Vec<ShotQC>, selecionado:u64, inicio:u64, evento:u64, primeiro:u64,
     miniaturas:Vec<u8>, aviso:str, nova:str, aprovada:str,
 }

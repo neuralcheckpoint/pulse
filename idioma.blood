@@ -9,6 +9,104 @@ priv fn idioma_ingles(codigo:str)->bool {
     id=="en" || id=="en-us"
 }
 
+// Parse the UI language first so an invalid option before --en is also explained in English.
+priv fn idioma_argumentos(args:[str])->bool {
+    let en=false
+    for arg in args {
+        if arg=="--en" || arg=="--pt" {en=arg=="--en"}
+    }
+    en
+}
+
+test "Language for usage errors is independent of the position of the option" {
+    let a:Vec<str>=["--mexeu","invalid","--en"]
+    assert idioma_argumentos(a.view_of())
+    a.push("--pt")
+    assert !idioma_argumentos(a.view_of())
+}
+
+// Translate only generated viewer notices. Keep file paths and external errors intact.
+priv fn aviso_idioma(en:bool,msg:str)->str {
+    if !en || msg.is_empty() {return msg.clone()}
+    match msg {
+        "A ponte EXR exige Python com OpenEXR e NumPy."=>"The EXR bridge requires Python with OpenEXR and NumPy.",
+        "Resposta incompleta do OCIO."=>"Incomplete OCIO response.",
+        "Entrada incompleta do OCIO."=>"Incomplete OCIO input.",
+        "Janela EXR fora do limite de dimensões do player."=>"EXR window exceeds the player dimensions limit.",
+        "EXR sem canais planos legíveis."=>"No readable flat channels in this EXR.",
+        "Canal EXR incompleto."=>"Incomplete EXR channel.",
+        "Pesos de light groups inválidos."=>"Invalid light group weights.",
+        "O displayWindow mudou dentro da sequência."=>"The displayWindow changed within the sequence.",
+        "Nome de camada EXR inválido."=>"Invalid EXR layer name.",
+        "trecho indisponível"=>"Range unavailable",
+        "ação de revisão desconhecida"=>"Unknown review action",
+        "abra um plano"=>"Open a shot",
+        "sem versão anterior. Abra uma referência com Shift + arrastar"=>"No previous version. Shift-drop a reference",
+        "não foi possível iniciar a comparação"=>"Could not start comparison",
+        "comparação em andamento"=>"Comparison in progress",
+        "comparação interrompida"=>"Comparison interrupted",
+        "nenhum trecho encontrado"=>"No ranges found",
+        "o plano não tem imagem para a folha"=>"No image available for the contact sheet",
+        "os alertas mudaram. Reabra a folha com F6"=>"Alerts changed. Reopen the sheet with F6",
+        "formato alto demais para a folha"=>"Image too tall for the contact sheet",
+        "não foi possível iniciar a montagem"=>"Could not start building the contact sheet",
+        "registro temporal de QC inválido"=>"Invalid temporal QC record",
+        "registro de QC inválido"=>"Invalid QC record",
+        "não foi possível iniciar a varredura QC"=>"Could not start QC scan",
+        "Nada aberto para marcar veredito."=>"Open media before recording a decision.",
+        "Nenhum board ou arquivo de linhagem acima desta mídia."=>"No board or lineage file found for this media.",
+        "Não foi possível ler _LINHAGEM.json. Veredito não gravado."=>"Could not read _LINHAGEM.json. Decision not saved.",
+        "_LINHAGEM.json inválido. Veredito não gravado."=>"Invalid _LINHAGEM.json. Decision not saved.",
+        "Não foi possível gravar o veredito em _board.jsonl."=>"Could not write the decision to _board.jsonl.",
+        "Veredito no board. _LINHAGEM.json mudou durante a operação."=>"Decision saved to board. _LINHAGEM.json changed during the operation.",
+        "Veredito no board. Falha ao atualizar _LINHAGEM.json."=>"Decision saved to board. Could not update _LINHAGEM.json.",
+        "Origem, destino ou intervalo inválido."=>"Invalid source, destination or range.",
+        "Origem EXR, destino ou intervalo inválido."=>"Invalid EXR source, destination or range.",
+        "O destino deve ser um arquivo novo em uma pasta existente."=>"Choose a new file in an existing folder.",
+        "Não foi possível iniciar o FFprobe."=>"Could not start FFprobe.",
+        "Não foi possível determinar o tempo do trecho solicitado."=>"Could not determine the timing of this range.",
+        "Não foi possível iniciar o FFmpeg."=>"Could not start FFmpeg.",
+        "O FFprobe não concluiu a leitura dos tempos do vídeo."=>"FFprobe could not finish reading video timestamps.",
+        "O FFmpeg não concluiu a exportação. Confira o vídeo e se o destino está livre."=>"FFmpeg export failed. Check the video and destination.",
+        "A fonte terminou antes do fim solicitado."=>"Source ended before the requested out point.",
+        "Não foi possível publicar o trecho. Confira se o destino existe."=>"Could not save the clip. Check for an existing file.",
+        "Exportação cancelada."=>"Export cancelled.",
+        "Exportação interrompida. Não foi possível confirmar o fim do FFmpeg."=>"Export interrupted. Could not confirm that FFmpeg stopped.",
+        "Não foi possível localizar a ponte EXR."=>"EXR bridge not found.",
+        "Não foi possível preparar a lista de quadros EXR."=>"Could not prepare the EXR frame list.",
+        "Não foi possível iniciar a exportação EXR."=>"Could not start EXR export.",
+        "A configuração precisa de espaço scene_linear e display."=>"The configuration needs a scene_linear space and a display.",
+        "Display ou view indisponível."=>"Display or view unavailable.",
+        "Espaço de entrada ou look indisponível."=>"Input space or look unavailable.",
+        "PyOpenColorIO indisponível para a configuração pedida."=>"PyOpenColorIO unavailable for this configuration.",
+        _=>{
+            if msg.starts_with("aprovado: ") || msg.starts_with("reprovado: ") {
+                let status=if msg.starts_with("aprovado: ") {"Approved"} else {"Rejected"}
+                let nome=std.text.split_once(msg,": ") ?? return msg.clone()
+                let texto=nome.after.replace(" (board + linhagem)"," (board + lineage)")
+                return "$status: $texto"
+            }
+            if msg.starts_with("Exportando ") {return "Exporting ${msg[11..msg.len()]}"}
+            if msg.starts_with("Exportado: ") {return "Exported: ${msg[11..msg.len()]}"}
+            if msg.starts_with("Referência inválida: ") || msg.starts_with("Não foi possível ler a referência: ") {
+                let par=std.text.split_once(msg,": ") ?? return msg.clone()
+                return "Could not load reference: ${par.after}"
+            }
+            msg.clone()
+        },
+    }
+}
+
+test "English viewer notices preserve media names and Portuguese fallback" {
+    assert aviso_idioma(true,"Exportado: Imagem de revisão.mp4")=="Exported: Imagem de revisão.mp4"
+    assert aviso_idioma(true,"Exportando 6/7")=="Exporting 6/7"
+    assert aviso_idioma(false,"Exportação cancelada.")=="Exportação cancelada."
+    assert aviso_idioma(true,"aprovado: Meu plano (board + linhagem)")=="Approved: Meu plano (board + lineage)"
+    assert aviso_idioma(true,"nenhum trecho encontrado")=="No ranges found"
+    assert aviso_idioma(true,"Referência inválida: A.png")=="Could not load reference: A.png"
+}
+
+
 test "Idioma aceita en-US e usa português para códigos desconhecidos" {
     assert idioma_ingles("en") && idioma_ingles(" EN-US ")
     assert !idioma_ingles("pt-BR") && !idioma_ingles("fr") && !idioma_ingles("")
