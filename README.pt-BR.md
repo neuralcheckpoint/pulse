@@ -4,7 +4,7 @@
 
 **Revisão de vídeo e sequências EXR para Windows x64**, com comparação de versões, análise de imagem e anotações por quadro. Pulse é o port do [Rolo](https://github.com/neuralcheckpoint/rolo) para Blood.
 
-[Baixar a versão para Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [Guia de uso](docs/guia.md) · [Reproduzir as capturas](#reproduzir-as-capturas)
+[Baixar a versão para Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [Manual em português](docs/guia.md) · [English manual](docs/manual.md) · [Reproduzir as capturas](#reproduzir-as-capturas)
 
 ![Close de um olho mecânico em Tears of Steel com os scopes RGB à direita](docs/images/scopes.png)
 
@@ -30,6 +30,48 @@ No quadro 200 do plano `03_2a`, a metade esquerda mostra o plate de câmera. À 
 ![Diferença ampliada entre os quadros 130 e 131, com destaque para a mão sobre o console](docs/images/diferenca.png)
 
 Pause e escolha **Diferença ×8** com duas imagens do mesmo tamanho. Nos quadros 130 e 131 do plano `02_3a`, a mão se move sobre o console. As pontas dos dedos ficam em evidência. Os contornos finos nos controles mostram que outros pixels também mudaram. O preto indica valores iguais nas prévias RGB. Para conferir os valores exatos do EXR, use a sonda linear.
+
+## Explorar a fila de QC
+
+![Fila de QC com três planos e miniaturas dos quadros 3, 6 e 9 do plano 03_2a](docs/images/queue.png)
+
+Escolha o plano com **↑ / ↓**, selecione uma miniatura com **← / →** e pressione **Enter**. A borda externa marca a seleção. O retângulo âmbar dentro da imagem indica onde olhar. O Pulse pausa no quadro com a versão nova à esquerda e a referência à direita. **Esc** volta à fila.
+
+| Plano do exercício | O que conferir |
+|---|---|
+| `03_2a` | O chroma reaparece nos quadros **3** e **9**. No **6**, o console entra por um único quadro. |
+| `02_3a` | O quadro **2** repete o primeiro. Compare a posição da mão com a referência. |
+| `04_4b` | As duas cópias são iguais. Abra o quadro **1** para conferir o controle. |
+
+Repetimos e substituímos quadros de *Tears of Steel* para o exercício. O [gerador do exemplo](docs/examples/queue.py) informa as posições conhecidas dos alertas. São falhas inseridas para treinamento. Elas não fazem parte do filme nem foram detectadas por uma varredura automática em lote.
+
+## Ler o relatório de um plano
+
+![Checklist do Pulse com 12 de 12 quadros medidos, falha temporal e marcação visual de spill](docs/images/report.png)
+
+Abra `03_2a_v002.mp4` sozinho e pressione **0**. Nesta execução, o Pulse mediu **12/12 quadros**. A verificação temporal sinalizou cinco quadros, começando com uma repetição no quadro 2. Isso aconteceu porque mantivemos a imagem parada em parte do exercício. Marcamos saturação e spill manualmente. As três miniaturas da fila apontam os quadros que substituímos de propósito.
+
+<details>
+<summary>Ver o resumo do relatório e a folha de contato</summary>
+
+**03_2a_v002 · Com problemas** · 960 × 540 · Quadros 1–12
+
+| Verificação | Resultado |
+|---|---|
+| Leitura, bordas esticadas e banding | OK nos 12 quadros |
+| Quadros pretos, saltos ou repetições | Falha em 5 quadros. Primeiro achado no 2, idêntico ao anterior. |
+| Saturação e spill | Falha visual |
+| Realces, pretos, grão, canais das máscaras, comparação com referência e reprodução | Pendentes |
+
+**Nota da revisão** — Chroma nos quadros 3 e 9. Plano errado no 6. Restaurar o plate tratado.
+
+![Folha do Pulse em ordem de leitura, com quatro quadros por linha](docs/examples/review_folha.png)
+
+</details>
+
+[Abrir o relatório exportado em Markdown](docs/examples/review.md) · [Ver a folha com os 12 quadros](docs/examples/review_folha.png) · [Fazer o exercício](docs/guia.md#exercício-de-qc)
+
+O [manual em português](docs/guia.md#interpretar-o-veredito) explica os vereditos e como exportar os dois arquivos.
 
 ## Do alerta ao relatório
 

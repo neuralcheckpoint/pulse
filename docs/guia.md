@@ -1,4 +1,8 @@
-# Pulse 5 para Windows x64
+# Pulse 5 · Manual para Windows x64
+
+[Início e instalação](../README.pt-BR.md) · [English](manual.md) · [Exercício de QC](#exercício-de-qc) · [Relatório](#interpretar-o-veredito) · [Linha de comando](#exemplos-no-powershell) · [Automação](#automação)
+
+Abra com `.\Pulse.exe --pt`. Pressione **Shift+F10** para acessar o menu do visor pelo teclado. Os formatos de vídeo incluem MOV, MP4, MKV, WebM, AVI, MXF e M4V, conforme os codecs disponíveis no FFmpeg.
 
 Abra **Pulse.exe** e solte uma mídia na janela. O botão direito abre o menu e **F1** mostra os atalhos. Para usar o ZIP, extraia a pasta inteira e mantenha os arquivos Python e as DLLs ao lado do executável.
 
@@ -53,15 +57,23 @@ Para remover a opção, use `Remove-Item Env:PULSE_OCIO_EXATO`. Para selecionar 
 | Copiar quadro ou salvar PNG | Ctrl+C, Ctrl+Shift+S |
 | Alternar legendas ou exportar o intervalo | Y, E |
 
+![Scopes RGB ao lado do olho mecânico](images/scopes.png)
+
+As teclas numéricas selecionam **1** sombras, **2** realces, **3** saturação, **4** costura, **5** temporal, **6** valores, **7** stops, **8** key e **9** key por cor. Use **0** para o checklist. Observe cada canal separadamente para verificar contaminação de borda. Para conferir os realces acima do branco de exibição, reduza a exposição e consulte os valores lineares do EXR.
+
 A exportação cria um MP4 H.264 junto à fonte, com o intervalo no nome. Preserva o destino se ele já existir. A legenda pode vir de um SRT ou ASS ao lado do vídeo ou de uma faixa de texto embutida. A exportação usa a mídia e o intervalo, sem gravar as barras da janela.
 
 ## Comparar
 
+![Cortina entre o plate de câmera e o cenário tratado](images/cortina.png)
+
 - **Shift+soltar** abre uma segunda fonte. C alterna a comparação. Shift+C percorre cortina, lado a lado, diferença ampliada 8 vezes e só B. A diferença usa a prévia RGB de dimensões iguais com o vídeo pausado.
 - **V** alterna a versão, **Shift+V** compara com a anterior e **Alt+↑ / ↓** navega nas versões. **Ctrl+1 a 4** guarda quadros na memória. **Alt+1 a 4** chama esses quadros.
-- **Ctrl+soltar** carrega até duas imagens de referência para o primeiro e o último quadro. Use PNG. U alterna a sobreposição e Shift+U troca transparência e cortina. H estabiliza a visualização por translação a partir do detalhe sob o cursor. Trabalha com a prévia de 8 bits, inclusive no EXR.
+- **Ctrl+soltar** carrega até duas imagens de referência para o primeiro e o último quadro. Use PNG. U alterna a sobreposição e Shift+U troca transparência e cortina. H estabiliza a visualização por translação a partir do detalhe sob o cursor. Em EXR, o rastreio usa os planos da imagem. Confira se o detalhe se mantém alinhado nos quadros vizinhos.
 - Solte de dois a oito vídeos para montar a grade. T alterna a grade. Selecione uma célula e use S para marcar ou desmarcar em `_FAVORITOS.txt`. **Cuidado com X**. Move o arquivo selecionado para o `90_DESCARTE` já existente no shot. Se faltar a pasta, a operação é recusada. Não há desfazer automático. A referência de tempo e áudio é a fonte A.
 - **Alt+soltar** cria uma sequência de planos por nome com a versão mais recente encontrada de cada plano. Ctrl+← / → muda de plano. A análise em segundo plano compara exposição, cor e grão nas emendas.
+
+![Movimento da mão na diferença ampliada](images/diferenca.png)
 
 ## Revisão de VFX e QC
 
@@ -74,6 +86,54 @@ A exportação cria um MP4 H.264 junto à fonte, com o intervalo no nome. Preser
 O Pulse procura o arquivo opcional `rolo_entrega.json` na pasta da mídia e nas pastas acima. A ficha mais próxima define os requisitos. Os campos reconhecidos são `resolucao` (largura e altura), `fps`, `codec`, `bits` (mínimo), `primeiro_quadro` e `nome_com_versao`. Se a profundidade não estiver disponível no EXR, a regra de bits fica de fora.
 
 No visor, **Ctrl+arrastar** delimita a caixa do pedido e **Alt+arrastar** escolhe uma região de grão. Um clique com o mesmo modificador limpa a seleção. Para informar os valores na comparação A/B, use `--mexeu 0.1,0.2,0.4,0.3` para indicar onde a alteração era esperada. A ordem é x, y, largura e altura em frações da imagem, com origem no canto superior esquerdo. Para o grão, escolha áreas lisas com `--grao` e, se necessário, `--grao-b`. A medição das regiões depende dos quadros visitados. O MCP também expõe os resultados de variação temporal, tremor de alpha e alinhamento com as referências de primeiro e último quadro.
+
+## Exercício de QC
+
+A **fila de shots** lê um `indice.json` preparado. A folha do **F6** mostra os trechos de um único plano. O **checklist** exporta Markdown e PNG. Para testar os três recursos, use os cinco EXRs de *Tears of Steel*.
+
+1. Use os scripts do [repositório atual](https://github.com/neuralcheckpoint/pulse) junto do aplicativo extraído. Siga a [demonstração com EXRs](../README.pt-BR.md#reproduzir-as-capturas) uma vez. Mantenha os arquivos em `plate-demo`. Use Python 3.12 e FFmpeg com `zscale` e `libx264rgb` no PATH.
+2. Na pasta do aplicativo, rode o bloco abaixo. O [queue.py](examples/queue.py) verifica os hashes dos EXRs e cria seis vídeos de exercício sem áudio em 960 × 540, os relatórios locais e o índice. Se a pasta `qc-demo` já existir, ele recusa a gravação. O exercício informa eventos conhecidos e funciona sem o analisador externo `qc_combinado.py`.
+
+```powershell
+$player = (Resolve-Path .\Pulse.exe).Path
+$script = (Resolve-Path .\docs\examples\queue.py).Path
+Push-Location .\plate-demo
+try {
+    python -B $script
+    if ($LASTEXITCODE -ne 0) { throw "queue.py" }
+    & $player --relatorio .\qc-demo\indice.json --mudo
+} finally { Pop-Location }
+```
+
+![Fila de shots, miniatura selecionada e caixas de inspeção](images/queue.png)
+
+3. **↑ / ↓** troca o plano. **← / →** troca o alerta. **PageUp / PageDown** percorre as páginas de miniaturas. Com **Shift**, muda a página de planos. Clique na miniatura ou use **Enter**. A borda externa indica a seleção, a caixa interna marca onde conferir. A versão nova abre pausada à esquerda e a referência à direita. **Esc** volta à fila.
+4. Em `03_2a`, confira o chroma nos quadros **3** e **9** e o console no **6**. Em `02_3a`, a mão repete a posição anterior no quadro **2**. Em `04_4b`, abra o quadro **1** para conferir o controle sem alertas.
+5. Feche a fila e abra `plate-demo\qc-demo\001\03_2a_v002.mp4` no visor normal. Pressione **0** e aguarde **12/12**. Confira os quadros, marque o problema em **Saturação e spill**, anote os números e clique em **Gravar relatório**.
+
+O índice depende dos caminhos absolutos locais, dos hashes SHA-256 e das pastas numeradas, como `001/combinado.json`. Preserve as duas versões. Se a mídia mudou de lugar ou de conteúdo, gere o lote novamente. Os clipes do exercício usam repetições e trocas de quadro intencionais.
+
+## Interpretar o veredito
+
+![Checklist no quadro 3, com o chroma de volta](images/report.png)
+
+[Relatório do Pulse com o caminho local omitido](examples/review.md) · [Folha de contato](examples/review_folha.png)
+
+Abrir o checklist desativa o modo leve e o modo cinema. O Pulse guarda as decisões por versão. Confira a cobertura do intervalo e reproduza as partes faltantes.
+
+| Resultado | Como interpretar |
+|---|---|
+| Medidos no play | Leitura, bordas esticadas, quadro preto, salto ou repetição e banding. Confira o primeiro quadro indicado e os vizinhos. |
+| Conferidos no olho | Verifique realces, pretos, saturação e spill, grão, máscaras nos canais, referência e reprodução. Marque OK, problema ou não se aplica. Deixe pendente o que ainda não viu. |
+| COM PROBLEMAS | Há uma falha sem resolução, mesmo que outros itens estejam pendentes. |
+| INCOMPLETO | Restam itens pendentes e nenhuma falha aberta. |
+| APROVADO | Não restam problemas nem pendências. Confira as exceções aceitas antes de entregar. |
+
+No exercício, a verificação temporal sinalizou **cinco quadros**, com a primeira repetição no **2**. Mantivemos o plate parado em parte do vídeo. As **três miniaturas** da fila mostram as substituições que programamos. A marca de spill vem da conferência visual.
+
+Em EXR, o checklist também verifica NaN, infinito, negativos, valores acima de 30, limites da imagem e premultiplicação. Confira a especificação do plano antes de aceitar uma exceção. Se houver uma caixa de pedido, a medição fora da área tem cobertura própria.
+
+**Gravar relatório** normalmente salva o Markdown em `%TEMP%\rolo_qc` e inclui um link para `_folha.png` com até 12 amostras. Confira se o PNG saiu. Copie os dois arquivos juntos para a pasta de revisão antes de exportar novamente. Revise caminhos e notas antes de compartilhar.
 
 ## Sessão e feedback
 
@@ -117,5 +177,28 @@ A comparação aceita `cortina`, `lado-a-lado`, `diferenca` e `so-b`. Para áudi
 - A estação de prova tem Python 3.12 no PATH. EXR usa OpenEXR e NumPy. A transformação OCIO requer PyOpenColorIO. O leitor admite `PULSE_PYTHON` para o intérprete de OCIO e procura também uma instalação compatível do Nuke. Uma configuração explícita inválida devolve erro.
 - As preferências ficam em `%LOCALAPPDATA%\Pulse\prefs.json`. Para separar perfis, defina `PULSE_PREFS`. Para desativar preferências e comunicação externa do player, passe `--porta 0` sozinho como opção de comunicação.
 - MCP usa Python. Para stdio oculto, execute `Pulse.exe --mcp --sem-janela --mudo`. Consulte `tools/list` para os 32 comandos. Em EXR, `ler_pixel` inclui valores lineares e AOVs. O comando `baixar` exige solicitação explícita em stdio. Nenhuma porta abre por padrão. A opção explícita `--porta N` atende em loopback, sem autenticação de outros processos locais. A porta 47110 é reservada. Use apenas em ambiente local de confiança.
-- A fila visual abre relatórios JSON de lotes existentes. Para gerar novos lotes, use o ambiente de QC do estúdio.
-- Consulte o [guia de instalação e compilação](../README.md).
+- A fila visual abre relatórios JSON de lotes existentes. Para gerar novos lotes, é necessário o gerador externo `qc_combinado.py`, que não acompanha o Pulse.
+- Consulte o [guia de instalação e compilação](../README.pt-BR.md).
+
+## Automação
+
+Consulte `tools/list` para ver os argumentos. Após abrir a mídia, peça `estado`, navegue com `ir_para_quadro` e consulte `ler_pixel` para ler a imagem. Use `key` para o tremor do alpha semitransparente e `fervura` para a mudança de textura e forma com compensação de câmera.
+
+| Grupo | Comandos |
+|---|---|
+| Playback / Reprodução | `estado`, `abrir`, `ir_para_quadro`, `tocar`, `vista`, `capturar`, `ler_pixel` |
+| A/B | `comparar`, `sequencia`, `takes`, `versao`, `framestore`, `contra`, `diferenca` |
+| EXR / 3D | `luzes`, `cripto`, `alembic` |
+| QC | `revisao`, `key`, `fervura`, `qc`, `folha`, `refazer`, `checklist` |
+| Project / Projeto | `ficha`, `exportar`, `notas`, `pacote_agente`, `veredito`, `sessao`, `anotacoes`, `baixar` |
+
+## Solução de problemas
+
+| Sintoma | O que verificar |
+|---|---|
+| Fila vazia ou falha de validação | Abra `indice.json`. Verifique os caminhos absolutos e restaure os arquivos originais do lote. |
+| Checklist incompleto | Confira o intervalo medido, as decisões visuais pendentes e a cobertura da caixa do pedido. |
+| Markdown sem miniaturas | Procure o PNG ao lado do arquivo. Exporte de novo com os quadros legíveis e em uma pasta gravável. |
+| Cores diferentes | Compare entrada, view, look, exposição e HDR. Leia os valores lineares e teste o OCIO exato. |
+
+*Tears of Steel* © 2012 Blender Foundation · [mango.blender.org](https://mango.blender.org/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) · [Xiph.org](https://media.xiph.org/tearsofsteel/README.txt). As imagens mostram prévias do visor, comparações e uma montagem de exercício com quadros repetidos e substituídos.

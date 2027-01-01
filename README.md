@@ -4,7 +4,7 @@
 
 Review VFX shots on Windows x64. Play video and OpenEXR sequences, compare versions and attach notes to individual frames. Pulse is the [Rolo](https://github.com/neuralcheckpoint/rolo) player ported to Blood.
 
-[Download for Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [User guide in Portuguese](docs/guia.md) · [Reproduce the screenshots](#reproduce-the-screenshots)
+[Download for Windows](https://github.com/neuralcheckpoint/pulse/releases/latest) · [English manual](docs/manual.md) · [Manual em português](docs/guia.md) · [Reproduce the screenshots](#reproduce-the-screenshots)
 
 ![Pulse displaying a close-up of a mechanical eye in Tears of Steel, with RGB scopes on the right](docs/images/scopes.png)
 
@@ -30,6 +30,48 @@ In shot `03_2a`, frame 200, the left side shows the camera plate. The right side
 ![Eightfold difference between frames 130 and 131 with a bright moving hand over the console](docs/images/diferenca.png)
 
 Pause on two equally sized images and select **Difference ×8**. Here, frames 130 and 131 of `02_3a` show a hand moving over a console. The fingertips stand out. The thinner outlines around the controls show that other pixels changed too. Black means the RGB previews match. For exact EXR values, use the linear pixel probe.
+
+## Explore the QC queue
+
+![Pulse QC queue with three shots and thumbnails for frames 3, 6 and 9 of shot 03_2a](docs/images/queue.png)
+
+Select a shot with **↑ / ↓**, pick a thumbnail with **← / →** and press **Enter**. The outer border marks the selection. The amber box inside points to the area to check. Pulse pauses on the frame with the new version on the left and the reference on the right. **Esc** returns to the queue.
+
+| Training shot | What to look for |
+|---|---|
+| `03_2a` | The green screen returns on frames **3** and **9**. Frame **6** cuts to the console for a single frame. |
+| `02_3a` | Frame **2** repeats the first frame. Compare the hand with the reference. |
+| `04_4b` | Both clips match. Open frame **1** to check the control. |
+
+We held and substituted frames from *Tears of Steel* for this exercise. The [example generator](docs/examples/queue.py) supplies known alert positions. These are training cases, not defects attributed to the film or results of an automatic batch scan.
+
+## Read a shot report
+
+![Pulse checklist showing 12 of 12 frames measured, a failed temporal check and a manual spill flag](docs/images/report.png)
+
+Open `03_2a_v002.mp4` on its own and press **0**. In this run Pulse measured **12/12 frames**. Its temporal check flagged five frames, starting with a repeat at frame 2. The held frames explain those alerts. We marked saturation and spill manually. The queue's three thumbnails identify the deliberately substituted frames.
+
+<details>
+<summary>View the report in English and inspect the contact sheet</summary>
+
+**03_2a_v002 · Issues found** · 960 × 540 · Frames 1–12
+
+| Check | Result |
+|---|---|
+| Readability, stretched edges, banding | Passed across all 12 frames |
+| Black frames, jumps or repeats | Failed on 5 frames. First finding at 2, identical to the previous frame. |
+| Saturation and spill | Failed visual check |
+| Highlights, blacks, grain, mask channels, reference match and playback | Pending |
+
+**Reviewer note** — Green screen at 3 and 9. Wrong shot at 6. Restore the clean plate.
+
+![Pulse contact sheet in reading order, four frames per row](docs/examples/review_folha.png)
+
+</details>
+
+[Open the exported Markdown report](docs/examples/review.md) · [Inspect the 12-frame contact sheet](docs/examples/review_folha.png) · [Run the exercise](docs/manual.md#qc-exercise)
+
+The checklist and report use Portuguese labels. `COM PROBLEMAS` means issues were found. The [English manual](docs/manual.md#reading-the-verdict) explains the other statuses and how to export the pair.
 
 ## From a QC alert to a report
 
@@ -77,4 +119,4 @@ The script compiles shaders and native libraries, runs Blood tests, check and li
 | UI and playback | [janela.blood](janela.blood), [transporte.blood](transporte.blood), [video.blood](video.blood) |
 | Audio, prefetch and GPU | [audio_pcm.cpp](audio_pcm.cpp), [prefetch.cpp](prefetch.cpp), [gpu.hlsl](gpu.hlsl) |
 | EXR and analysis | [exr.py](exr.py), [analises.blood](analises.blood), [revisao.blood](revisao.blood) |
-| Local automation | [pulse_mcp.py](pulse_mcp.py), [user guide in Portuguese](docs/guia.md) |
+| Local automation | [pulse_mcp.py](pulse_mcp.py), [Automation guide](docs/manual.md#automation) |
